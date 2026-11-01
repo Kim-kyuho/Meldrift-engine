@@ -1,0 +1,1783 @@
+import { compileMarkdown } from './index.js';
+import { renderInline } from './inline.js';
+import { codeLanguages, createCodeLanguagePicker } from './code-language.js';
+
+export interface EditorOptions {
+  content?: string;
+  onChange?: (html: string) => void;
+  /** Languages suggested below a code block. Any other name can still be typed. */
+  codeLanguages?: readonly string[];
+}
+
+export interface Editor {
+  getHTML(): string;
+  setMarkdown(markdown: string): void;
+  exec(command: string, value?: string): boolean;
+  destroy(): void;
+}
+
+type Point = { path: number[]; offset: number };
+
+// Quotes, callouts and code blocks keep their rendered text without source markers.
+const UNREVEALED_SYNTAX = 'blockquote, pre, aside.callout';
+type Snapshot = { html: string; key: string; anchor: Point | null; focus: Point | null };
+
+function safeUrl(value: string): boolean {
+  if (!value || /[\u0000-\u0020\u007f-\u009f\\]/.test(value)) return false;
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(value);
+  return !scheme || /^(https?|mailto|tel)$/i.test(scheme[1]);
+}
+
+/** Attach the editor to an element in the browser. */
+export function createEditor(element: HTMLElement, options: EditorOptions = {}): Editor {
+  const doc = element.ownerDocument;
+  const previousAttributes = ['contenteditable', 'role', 'aria-multiline'].map(name => element.getAttribute(name));
+  let composing = false;
+  let destroyed = false;
+  let fullSelectionDeleted = false;
+  let compositionEndedAt = -Infinity;
+  // A plain Left/Right Arrow that the browser is about to perform natively.
+  let arrowEntry: { backward: boolean; revealed: Set<HTMLElement> } | null = null;
+  let undoStack: Snapshot[] = [];
+  let redoStack: Snapshot[] = [];
+
+  element.setAttribute('contenteditable', 'true');
+  element.setAttribute('role', 'textbox');
+  element.setAttribute('aria-multiline', 'true');
+
+  // WebKit can keep typing in the preceding format at an empty boundary. A
+  // temporary character gives the caret a real, unformatted position.
+  function clearEscapeCaretMarkers(root: ParentNode, removeEmpty: boolean) {
+    root.querySelectorAll<HTMLElement>('[data-meldrift-escape-caret]').forEach(marker => {
+      const walker = doc.createTreeWalker(marker, 4 /* SHOW_TEXT */);
+      while (walker.nextNode()) {
+        const text = walker.currentNode as Text;
+        const index = text.data.indexOf('\u200b');
+        if (index !== -1) { text.deleteData(index, 1); break; }
+      }
+      marker.removeAttribute('data-meldrift-escape-caret');
+      const selection = doc.getSelection();
+      const holdsCaret = !!selection?.rangeCount && (marker.contains(selection.anchorNode) || marker.contains(selection.focusNode));
+      // An unused marker left elsewhere would remain in the HTML as an empty span.
+      if (!marker.textContent && !marker.querySelector('br, img, input, hr') && (removeEmpty || !holdsCaret)) marker.remove();
+      // Typed text no longer needs the wrapper.
+      else if (marker.textContent && !marker.attributes.length) unwrapElement(marker);
+    });
+  }
+  /** Replace an element with its children. Moving nodes resets a selection inside them, so keep it. */
+  function unwrapElement(node: Element) {
+    const parent = node.parentNode;
+    if (!parent) return;
+    const index = Array.prototype.indexOf.call(parent.childNodes, node);
+    const selection = doc.getSelection();
+    const inside = (target: Node | null) => !!target && node.contains(target);
+    const keep = (target: Node, offset: number): [Node, number] => target === node ? [parent, index + offset] : [target, offset];
+    const anchor = selection?.rangeCount && inside(selection.anchorNode) ? keep(selection.anchorNode!, selection.anchorOffset) : null;
+    const focus = selection?.rangeCount && inside(selection.focusNode) ? keep(selection.focusNode!, selection.focusOffset) : null;
+    node.replaceWith(...Array.from(node.childNodes));
+    if ((anchor || focus) && selection?.rangeCount) {
+      const [anchorNode, anchorOffset] = anchor || [selection.anchorNode!, selection.anchorOffset];
+      const [focusNode, focusOffset] = focus || [selection.focusNode!, selection.focusOffset];
+      selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+    }
+  }
+  // Browsers wrap merged or retyped text in style spans or legacy tags (font,
+  // b, i, ...), or add a style to a moved format, to keep its previous look,
+  // e.g. when Backspace joins a paragraph to a heading. The user did not write
+  // these.
+  const STYLE_WRAPPERS = '[style], font, b, i, u, strike';
+  let knownStyleWrappers: Set<Element> | null = null;
+  function rememberStyleWrappers() {
+    knownStyleWrappers = new Set(element.querySelectorAll(STYLE_WRAPPERS));
+  }
+  function removeBrowserStyleWrappers() {
+    const known = knownStyleWrappers;
+    knownStyleWrappers = null;
+    if (!known) return;
+    // Splitting a format, e.g. with Enter inside it, copies it; keep copies.
+    const signature = (node: Element) => `${node.tagName} ${node.getAttribute('style') || ''}`;
+    const existing = new Set(Array.from(known, signature));
+    element.querySelectorAll(STYLE_WRAPPERS).forEach(node => {
+      if (known.has(node) || existing.has(signature(node))) return;
+      if (/^(SPAN|FONT|B|I|U|STRIKE)$/.test(node.tagName)) unwrapElement(node);
+      else node.removeAttribute('style');
+    });
+  }
+  function clearInlineSyntaxAttributes(root: ParentNode) {
+    root.querySelectorAll<HTMLElement>('[data-meldrift-syntax-before], [data-meldrift-syntax-after]').forEach(node => {
+      node.removeAttribute('data-meldrift-syntax-before');
+      node.removeAttribute('data-meldrift-syntax-after');
+    });
+  }
+  function stripInlineEditingMarkup(root: ParentNode) {
+    root.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
+    root.querySelectorAll<HTMLElement>('[data-meldrift-source-open], [data-meldrift-source-close], [data-meldrift-syntax-suppressed]').forEach(node => {
+      node.removeAttribute('data-meldrift-source-open');
+      node.removeAttribute('data-meldrift-source-close');
+      node.removeAttribute('data-meldrift-syntax-suppressed');
+    });
+    clearInlineSyntaxAttributes(root);
+  }
+  function outputHTML(): string {
+    if (!element.querySelector('[data-meldrift-escape-caret], [data-meldrift-delimiter], [data-meldrift-source-open], [data-meldrift-syntax-suppressed], [data-meldrift-syntax-before], [data-meldrift-syntax-after]')) return element.innerHTML;
+    const copy = element.cloneNode(true) as HTMLElement;
+    clearEscapeCaretMarkers(copy, true);
+    stripInlineEditingMarkup(copy);
+    return copy.innerHTML;
+  }
+  const notify = () => {
+    refreshTableOfContents();
+    options.onChange?.(outputHTML());
+  };
+  function enableTasks() {
+    element.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(input => {
+      input.removeAttribute('disabled');
+      input.setAttribute('contenteditable', 'false');
+    });
+    element.querySelectorAll<HTMLElement>('aside.callout > .callout-title').forEach(title => {
+      title.setAttribute('contenteditable', 'false');
+    });
+  }
+  function setMarkdown(markdown: string) {
+    element.innerHTML = compileMarkdown(markdown) || '<p><br></p>';
+    enableTasks();
+    undoStack = [];
+    redoStack = [];
+    notify();
+  }
+  function selectionRange(expanded = false): Range | null {
+    const selection = doc.getSelection();
+    if (!selection || (!expanded && !selection.isCollapsed) || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    return element.contains(range.startContainer) && element.contains(range.endContainer) ? range : null;
+  }
+  function placeCaret(node: Node, offset: number) {
+    const selection = doc.getSelection();
+    if (!selection) return;
+    const range = doc.createRange();
+    range.setStart(node, offset);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  function point(node: Node | null, offset: number): Point | null {
+    if (!node || !element.contains(node)) return null;
+    // Empty text nodes disappear when innerHTML is restored. Represent a caret
+    // in one as a position in its parent instead.
+    if (node.nodeType === 3 && !node.nodeValue && node.parentNode) {
+      const siblings = Array.from(node.parentNode.childNodes);
+      offset = siblings.slice(0, siblings.indexOf(node as ChildNode)).filter(sibling => sibling.nodeType !== 3 || !!sibling.nodeValue).length;
+      node = node.parentNode;
+    }
+    const path: number[] = [];
+    while (node !== element && node.parentNode) {
+      // Serialization removes empty text nodes and joins adjacent text nodes.
+      // Count the nodes that will actually exist after restoring innerHTML.
+      let index = 0;
+      let inTextRun = false;
+      for (const sibling of Array.from(node.parentNode.childNodes)) {
+        if (sibling === node) break;
+        if (sibling.nodeType === 3) {
+          if (sibling.nodeValue && !inTextRun) index++;
+          if (sibling.nodeValue) inTextRun = true;
+        } else {
+          index++;
+          inTextRun = false;
+        }
+      }
+      path.unshift(index);
+      node = node.parentNode;
+    }
+    return { path, offset };
+  }
+  function snapshot(): Snapshot {
+    const selection = doc.getSelection();
+    return { html: element.innerHTML, key: outputHTML(), anchor: point(selection?.anchorNode || null, selection?.anchorOffset || 0), focus: point(selection?.focusNode || null, selection?.focusOffset || 0) };
+  }
+  function restore(state: Snapshot) {
+    element.innerHTML = state.html;
+    const locate = (p: Point | null): Node | null => {
+      if (!p) return null;
+      let node: Node = element;
+      for (const index of p.path) {
+        if (!node.childNodes[index]) return null;
+        node = node.childNodes[index];
+      }
+      return node;
+    };
+    const a = locate(state.anchor), f = locate(state.focus), selection = doc.getSelection();
+    if (a && f && state.anchor && state.focus && selection) {
+      try { selection.setBaseAndExtent(a, state.anchor.offset, f, state.focus.offset); } catch { /* selection can be invalid after browser normalization */ }
+    }
+    notify();
+  }
+  function remember() {
+    const state = snapshot();
+    if (undoStack[undoStack.length - 1]?.key !== state.key) undoStack.push(state);
+    if (undoStack.length > 200) undoStack.shift();
+    redoStack = [];
+  }
+  function history(redo: boolean) {
+    const source = redo ? redoStack : undoStack;
+    const destination = redo ? undoStack : redoStack;
+    const state = source.pop();
+    if (!state) return;
+    destination.push(snapshot());
+    restore(state);
+  }
+  function editableBlock(range: Range): HTMLElement | null {
+    let node = range.startContainer.nodeType === 1 ? range.startContainer as HTMLElement : range.startContainer.parentElement;
+    while (node && node !== element) {
+      if (/^(P|DIV|H[1-6]|LI|PRE)$/.test(node.tagName)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+  function textBeforeCaret(range: Range, block: HTMLElement): string {
+    const before = doc.createRange();
+    before.selectNodeContents(block);
+    before.setEnd(range.startContainer, range.startOffset);
+    return before.toString().replace(/\u00a0/g, ' ');
+  }
+  function isPlainBlock(block: HTMLElement): boolean {
+    return Array.from(block.childNodes).every(node => node.nodeType === 3 || node.nodeName === 'BR');
+  }
+  function applyHeadingRule(range: Range): boolean {
+    const block = editableBlock(range);
+    // In a heading, the same marker changes its level.
+    if (block && /^(P|DIV|H[1-6])$/.test(block.tagName)) {
+      const prefix = doc.createRange();
+      prefix.setStart(block, 0);
+      prefix.setEnd(range.startContainer, range.startOffset);
+      const marker = /^(#{1,6})[ \u00a0]$/.exec(prefix.toString());
+      // WebKit may wrap editable text in spans. A wrapper is harmless here,
+      // but a previous line break or embedded element means the marker is not
+      // at the beginning of this block and must not convert the whole block.
+      const prefixContents = prefix.cloneContents();
+      if (!marker || prefixContents.querySelector('br, input, img, hr, [contenteditable="false"], a, code, p, div, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre')) return false;
+
+      prefix.deleteContents();
+      const heading = doc.createElement(`h${marker[1].length}`);
+      for (const attr of Array.from(block.attributes)) heading.setAttribute(attr.name, attr.value);
+      while (block.firstChild) heading.append(block.firstChild);
+      if (!heading.firstChild || (!heading.textContent && !heading.querySelector('br, input, img'))) {
+        heading.append(doc.createElement('br'));
+      }
+      block.replaceWith(heading);
+      placeCaret(heading, 0);
+      return true;
+    }
+
+    // An emptied contenteditable can contain a text node directly in the root,
+    // especially after native deletion. Treat its first line as a paragraph.
+    const node = range.startContainer;
+    if (node.nodeType !== 3 || node.parentNode !== element) return false;
+    for (let previous = node.previousSibling; previous; previous = previous.previousSibling) {
+      if (previous.nodeType !== 3 || previous.nodeValue) return false;
+    }
+    const text = node as Text;
+    const marker = /^(#{1,6})[ \u00a0]$/.exec(text.data.slice(0, range.startOffset));
+    if (!marker || /[\r\n]/.test(text.data)) return false;
+    text.deleteData(0, range.startOffset);
+    const heading = doc.createElement(`h${marker[1].length}`);
+    element.insertBefore(heading, text);
+    let current: Node | null = text;
+    while (current) {
+      if (current.nodeType === 1 && /^(BR|P|DIV|H[1-6]|UL|OL|BLOCKQUOTE|PRE|HR|NAV|ASIDE|SECTION|TABLE)$/.test((current as Element).tagName)) break;
+      const next: Node | null = current.nextSibling;
+      heading.append(current);
+      current = next;
+    }
+    // A root-level BR terminates the line; the heading itself provides the
+    // separation, so retain it only as an empty-heading placeholder.
+    if (current?.nodeName === 'BR') current.parentNode?.removeChild(current);
+    if (!heading.textContent && !heading.querySelector('br, input, img')) heading.append(doc.createElement('br'));
+    placeCaret(heading, 0);
+    return true;
+  }
+  function applyBlockRule(range: Range): boolean {
+    if (applyHeadingRule(range)) return true;
+    const block = editableBlock(range);
+    if (!block || !isPlainBlock(block)) return false;
+    const text = (block.textContent || '').replace(/\u00a0/g, ' ');
+    if (textBeforeCaret(range, block) !== text) return false;
+    if (block.tagName === 'LI') {
+      const task = /^\[([ xX])\] $/.exec(text);
+      if (!task) return false;
+      const checkbox = doc.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.setAttribute('contenteditable', 'false');
+      if (task[1] !== ' ') checkbox.setAttribute('checked', '');
+      block.replaceChildren(checkbox, doc.createTextNode(' '));
+      placeCaret(block.lastChild!, 1);
+      return true;
+    }
+    if (!/^(P|DIV)$/.test(block.tagName)) return false;
+    const match = /^(#{1,6}|>|[-+*]|\d{1,9}[.)]) $/.exec(text);
+    if (!match) return false;
+    const marker = match[1];
+    let target: HTMLElement;
+    let wrapper: HTMLElement;
+    if (marker[0] === '#') wrapper = target = doc.createElement(`h${marker.length}`);
+    else if (marker === '>') {
+      wrapper = doc.createElement('blockquote');
+      target = doc.createElement('p');
+      wrapper.append(target);
+    } else {
+      wrapper = doc.createElement(/^\d/.test(marker) ? 'ol' : 'ul');
+      if (wrapper.tagName === 'OL' && parseInt(marker, 10) !== 1) (wrapper as HTMLOListElement).start = parseInt(marker, 10);
+      target = doc.createElement('li');
+      wrapper.append(target);
+    }
+    target.append(doc.createElement('br'));
+    block.replaceWith(wrapper);
+    placeCaret(target, 0);
+    return true;
+  }
+
+  /** Refresh generated contents without replacing the editable document. */
+  function refreshTableOfContents(): void {
+    const contents = Array.from(element.querySelectorAll<HTMLElement>('nav.table-of-contents'));
+    if (!contents.length) return;
+    const counts = new Map<string, number>();
+    // Generated heading anchors must not shadow footnotes or other IDs in the
+    // document. Their existing links must keep pointing to the original node.
+    const used = new Set(Array.from(element.querySelectorAll<HTMLElement>('[id]'))
+      .filter(node => !/^H[1-6]$/.test(node.tagName) && !node.closest('nav.table-of-contents'))
+      .map(node => node.id).filter(Boolean));
+    const headings = Array.from(element.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+    const headingText = (heading: HTMLElement) => {
+      const copy = heading.cloneNode(true) as HTMLElement;
+      clearEscapeCaretMarkers(copy, true);
+      stripInlineEditingMarkup(copy);
+      copy.querySelectorAll('sup[id^="fnref-"]').forEach(node => node.remove());
+      return copy.textContent || '';
+    };
+    for (const heading of headings) {
+      const text = headingText(heading);
+      const base = text.toLowerCase().trim().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-') || 'heading';
+      let count = counts.get(base) || 0;
+      let id = count ? `${base}-${count}` : base;
+      while (used.has(id)) id = `${base}-${++count}`;
+      counts.set(base, count + 1);
+      used.add(id);
+      if (heading.id !== id) heading.id = id;
+    }
+    for (const nav of contents) {
+      nav.setAttribute('contenteditable', 'false');
+      nav.setAttribute('aria-label', '목차');
+      const list = doc.createElement('ul');
+      for (const heading of headings) {
+        const item = doc.createElement('li');
+        item.className = `toc-level-${heading.tagName.slice(1)}`;
+        const link = doc.createElement('a');
+        link.setAttribute('href', `#${heading.id}`);
+        link.textContent = headingText(heading);
+        item.append(link);
+        list.append(item);
+      }
+      if (nav.innerHTML !== list.outerHTML) nav.replaceChildren(list);
+    }
+  }
+
+  function canFinishCallout(range: Range): boolean {
+    const block = editableBlock(range);
+    if (!block || !/^(P|DIV)$/.test(block.tagName) || !isPlainBlock(block)) return false;
+    const quote = block.parentElement;
+    const text = (block.textContent || '').replace(/\u00a0/g, ' ');
+    return quote?.tagName === 'BLOCKQUOTE' && quote.firstElementChild === block &&
+      /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.test(text) && textBeforeCaret(range, block) === text;
+  }
+
+  function applyDocumentRule(range: Range, finishCallout = false): boolean {
+    const block = editableBlock(range);
+    if (!block || !/^(P|DIV)$/.test(block.tagName) || !isPlainBlock(block)) return false;
+    const text = block.textContent || '';
+    if (textBeforeCaret(range, block) !== text.replace(/\u00a0/g, ' ')) return false;
+    const quote = block.parentElement;
+    const callout = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.exec(text);
+    if (finishCallout && callout && quote?.tagName === 'BLOCKQUOTE' && quote.firstElementChild === block) {
+      const kind = callout[1].toLowerCase();
+      const aside = doc.createElement('aside');
+      aside.className = `callout callout-${kind}`;
+      const title = doc.createElement('p');
+      title.className = 'callout-title';
+      title.setAttribute('contenteditable', 'false');
+      title.textContent = kind[0].toUpperCase() + kind.slice(1);
+      const body = doc.createElement('p');
+      body.append(doc.createElement('br'));
+      block.remove();
+      aside.append(title, body);
+      while (quote.firstChild) aside.append(quote.firstChild);
+      quote.replaceWith(aside);
+      placeCaret(body, 0);
+      return true;
+    }
+    if (/^\[toc\]$/i.test(text) && block.parentElement === element) {
+      const nav = doc.createElement('nav');
+      nav.className = 'table-of-contents';
+      const paragraph = doc.createElement('p');
+      paragraph.append(doc.createElement('br'));
+      block.replaceWith(nav, paragraph);
+      placeCaret(paragraph, 0);
+      return true;
+    }
+    return false;
+  }
+  function applyInlineRule(range: Range): boolean {
+    const node = range.startContainer;
+    if (node.nodeType !== 3 || !node.parentElement || node.parentElement.closest('code, pre, a')) return false;
+    const before = (node.nodeValue || '').slice(0, range.startOffset);
+    const rules: Array<{ pattern: RegExp; tag: string; link?: boolean; combined?: boolean; html?: boolean; emoji?: boolean }> = [
+      { pattern: /\[([^\]\n]+)\]\(([^\s()]+)(?:[ \t]+"([^"\n]*)")?\)$/, tag: 'a', link: true },
+      { pattern: /<(https?:\/\/[^<>\s]+)>$/i, tag: 'a', link: true },
+      { pattern: /\*\*\*([^*\s](?:[^*\n]*?[^*\s])?)\*\*\*$/, tag: 'strong', combined: true },
+      { pattern: /___([^_\s](?:[^_\n]*?[^_\s])?)___$/, tag: 'strong', combined: true },
+      { pattern: /\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*$/, tag: 'strong' },
+      { pattern: /__([^_\s](?:[^\n]*?[^_\s])?)__$/, tag: 'strong' },
+      { pattern: /~~(\S(?:[^\n]*?\S)?)~~$/, tag: 'del' },
+      { pattern: /==(\S(?:[^\n]*?\S)?)==$/, tag: 'mark' },
+      { pattern: /`([^`\n]+)`$/, tag: 'code' },
+      { pattern: /~([^~\s](?:[^~\n]*?[^~\s])?)~$/, tag: 'sub' },
+      { pattern: /\^([^\^\s](?:[^\^\n]*?[^\^\s])?)\^$/, tag: 'sup' },
+      { pattern: /<br\s*\/?>$/i, tag: 'html', html: true },
+      { pattern: /<(u|small|sup|sub|kbd)>([^<>\n]*)<\/\1>$/i, tag: 'html', html: true },
+      { pattern: /<span\s+style=(?:"[^"\n]*"|'[^'\n]*')>([^<>\n]*)<\/span>$/i, tag: 'html', html: true },
+      { pattern: /<ruby>([^<>\n]*)<rt>([^<>\n]*)<\/rt><\/ruby>$/i, tag: 'html', html: true },
+      { pattern: /:[a-z0-9_+-]+:$/i, tag: 'emoji', emoji: true },
+      { pattern: /\*([^*\s](?:[^*\n]*?[^*\s])?)\*$/, tag: 'em' },
+      { pattern: /_([^_\s](?:[^_\n]*?[^_\s])?)_$/, tag: 'em' },
+    ];
+    for (const rule of rules) {
+      const match = rule.pattern.exec(before);
+      if (!match || (match.index > 0 && before[match.index - 1] === '\\')) continue;
+      // A shortcode may contain underscores. Do not turn a partial, still
+      // unfinished shortcode into italic text before its closing colon.
+      if ((rule.tag === 'em' || rule.tag === 'strong') && match[0][0] === '_' &&
+          /(?:^|\s):[a-z\d_+-]*$/i.test(before.slice(0, match.index))) continue;
+      if ((rule.tag === 'em' || rule.tag === 'strong' || rule.tag === 'sub') &&
+          match.index > 0 && before[match.index - 1] === match[0][0]) continue;
+      let replacement: Node;
+      if (rule.emoji) {
+        const rendered = renderInline(match[0]);
+        if (rendered === match[0] || /[<&]/.test(rendered)) continue;
+        replacement = doc.createTextNode(rendered);
+      } else if (rule.html) {
+        // The compiler owns the HTML allowlist. If it rejects a tag or style,
+        // leave the typed source as text rather than inserting arbitrary HTML.
+        const template = doc.createElement('template');
+        template.innerHTML = renderInline(match[0]);
+        if (template.content.childNodes.length !== 1 || template.content.firstChild?.nodeType !== 1) continue;
+        replacement = template.content.firstChild;
+      } else {
+        const formatted = doc.createElement(rule.tag);
+        if (rule.link) {
+          const auto = match[0][0] === '<';
+          const url = auto ? match[1] : match[2];
+          if (!safeUrl(url)) continue;
+          formatted.textContent = auto ? url : match[1];
+          formatted.setAttribute('href', url);
+          if (!auto && match[3] !== undefined) formatted.setAttribute('title', match[3]);
+        } else if (rule.combined) {
+          const emphasis = doc.createElement('em');
+          emphasis.textContent = match[1];
+          formatted.append(emphasis);
+        } else formatted.textContent = match[1];
+        replacement = formatted;
+      }
+      const replacementRange = doc.createRange();
+      let sourceSyntax: [string, string] | null = null;
+      if (replacement.nodeType === 1 && (replacement as HTMLElement).tagName !== 'BR') {
+        if (rule.link) {
+          const auto = match[0].startsWith('<');
+          sourceSyntax = auto ? ['<', '>'] : ['[', match[0].slice(1 + match[1].length)];
+        } else if (rule.html) {
+          const openEnd = match[0].indexOf('>') + 1;
+          const closeStart = match[0].lastIndexOf('</');
+          if (openEnd && closeStart >= openEnd) sourceSyntax = [match[0].slice(0, openEnd), match[0].slice(closeStart)];
+        } else if (!rule.emoji) {
+          const start = match[0].indexOf(match[1]);
+          if (start >= 0) sourceSyntax = [match[0].slice(0, start), match[0].slice(start + match[1].length)];
+        }
+        if (sourceSyntax) {
+          (replacement as HTMLElement).dataset.meldriftSourceOpen = sourceSyntax[0];
+          (replacement as HTMLElement).dataset.meldriftSourceClose = sourceSyntax[1];
+          if (rule.combined) (replacement as HTMLElement).firstElementChild?.setAttribute('data-meldrift-syntax-suppressed', '');
+        }
+      }
+      replacementRange.setStart(node, match.index);
+      replacementRange.setEnd(node, range.startOffset);
+      replacementRange.deleteContents();
+      replacementRange.insertNode(replacement);
+      const after = doc.createTextNode('');
+      replacement.parentNode!.insertBefore(after, replacement.nextSibling);
+      if (rule.html && /^<br\s*\/?>$/i.test(match[0])) {
+        let following = after.nextSibling;
+        while (following?.nodeType === 3 && !following.nodeValue) following = following.nextSibling;
+        if (!following) after.parentNode!.appendChild(doc.createElement('br'));
+      }
+      if (sourceSyntax && replacement.nodeType === 1 && !(replacement as HTMLElement).closest(UNREVEALED_SYNTAX)) {
+        const [, closing] = showInlineDelimiters(replacement as HTMLElement, sourceSyntax);
+        placeCaret(closing.firstChild!, sourceSyntax[1].length);
+      } else if (replacement.nodeType === 1 && (replacement as HTMLElement).tagName !== 'BR') {
+        // Without visible delimiters, an empty text node after the format is
+        // not a stable caret position; browsers would keep typing inside it.
+        const caret = doc.createElement('span');
+        caret.dataset.meldriftEscapeCaret = '';
+        caret.append(doc.createTextNode('\u200b'));
+        after.replaceWith(caret);
+        placeCaret(caret.firstChild!, 1);
+      } else placeCaret(after, 0);
+      return true;
+    }
+    return false;
+  }
+  function transform() {
+    const range = selectionRange();
+    if (range) applyBlockRule(range) || applyDocumentRule(range) || applyInlineRule(range);
+  }
+  function insertText(text: string) {
+    const range = selectionRange(true);
+    if (!range) return false;
+    range.deleteContents();
+    const node = doc.createTextNode(text);
+    range.insertNode(node);
+    placeCaret(node, text.length);
+    return true;
+  }
+  function wrapSelection(tag: string, attributes?: Record<string, string>): boolean {
+    const range = selectionRange(true);
+    if (!range || range.collapsed) return false;
+    const replacement = doc.createElement(tag);
+    if (attributes) for (const [key, value] of Object.entries(attributes)) replacement.setAttribute(key, value);
+    replacement.append(range.extractContents());
+    range.insertNode(replacement);
+    placeCaret(replacement.parentNode!, Array.prototype.indexOf.call(replacement.parentNode!.childNodes, replacement) + 1);
+    return true;
+  }
+  function exec(command: string, value?: string): boolean {
+    if (!selectionRange(true)) return false;
+    remember();
+    // Formatting commands create b/i elements on purpose.
+    knownStyleWrappers = null;
+    let success = false;
+    if (command === 'code') success = wrapSelection('code');
+    else if (command === 'link') success = !!value && safeUrl(value) && wrapSelection('a', { href: value });
+    else if (['h1', 'h2', 'h3', 'blockquote', 'pre', 'p'].includes(command)) {
+      success = typeof doc.execCommand === 'function' && doc.execCommand('formatBlock', false, command);
+    } else if (['bold', 'italic', 'strikeThrough', 'insertUnorderedList', 'insertOrderedList'].includes(command)) {
+      success = typeof doc.execCommand === 'function' && doc.execCommand(command, false);
+    }
+    if (success) notify();
+    return success;
+  }
+
+  function createSoftLineGap(): HTMLSpanElement {
+    const gap = doc.createElement('span');
+    gap.dataset.meldriftSoftGap = '';
+    gap.setAttribute('contenteditable', 'false');
+    gap.setAttribute('aria-hidden', 'true');
+    return gap;
+  }
+
+  function createSoftLineCaret(): HTMLSpanElement {
+    const caret = doc.createElement('span');
+    caret.dataset.meldriftSoftCaret = '';
+    caret.append(doc.createTextNode(''));
+    return caret;
+  }
+
+  function ensureSoftLinePlaceholder(caret: Node, block: HTMLElement): void {
+    for (let node = caret.nextSibling; node; node = node.nextSibling) {
+      if (node.nodeType === 3 && node.nodeValue) return;
+      if (node.nodeType === 1) {
+        const child = node as HTMLElement;
+        if (child.textContent || child.matches('br, input, img, hr') || child.querySelector('br, input, img, hr')) return;
+      }
+    }
+    block.append(doc.createElement('br'));
+  }
+
+  function enclosingQuoteOrCode(node: Node): HTMLElement | null {
+    let current = node.nodeType === 1 ? node as HTMLElement : node.parentElement;
+    let container: HTMLElement | null = null;
+    while (current && current !== element) {
+      if (/^(BLOCKQUOTE|PRE)$/.test(current.tagName)) container = current;
+      current = current.parentElement;
+    }
+    return container;
+  }
+
+  function isLastVisualLine(range: Range, container: HTMLElement): boolean {
+    // Layout rectangles distinguish wrapped visual lines as well as explicit
+    // line breaks. Ignore large block rectangles by measuring text nodes.
+    if (typeof range.getBoundingClientRect === 'function') {
+      const caret = range.getBoundingClientRect();
+      if (caret.height > 0) {
+        const walker = doc.createTreeWalker(container, 5 /* SHOW_ELEMENT | SHOW_TEXT */);
+        const limit = caret.top + caret.height * 0.5;
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (node.nodeType === 3 && node.nodeValue) {
+            const textRange = doc.createRange();
+            textRange.selectNodeContents(node);
+            for (const rect of Array.from(textRange.getClientRects())) {
+              if (rect.height > 0 && rect.top > limit) return false;
+            }
+          } else if (node.nodeType === 1 && (node as Element).tagName === 'BR') {
+            const rect = (node as Element).getBoundingClientRect();
+            if (rect.height > 0 && rect.top > limit) return false;
+          }
+        }
+        return true;
+      }
+    }
+    // DOM-only environments have no layout; count explicit following lines.
+    const remainder = range.cloneRange();
+    remainder.setEnd(container, container.childNodes.length);
+    const after = remainder.cloneContents();
+    if ((after.textContent || '').includes('\n')) return false;
+    const breaks = after.querySelectorAll('br');
+    if (breaks.length > 1 || (breaks.length && !!after.textContent)) return false;
+    return after.querySelectorAll('p, div, li, pre').length <= 1;
+  }
+
+  function exitQuoteOrCodeOnArrowDown(): boolean {
+    const range = selectionRange();
+    if (!range) return false;
+    const container = enclosingQuoteOrCode(range.startContainer);
+    return !!container && isLastVisualLine(range, container) && exitQuoteOrCodeBlock();
+  }
+
+  /** Leave the whole quote or code block intact and continue below it. */
+  function exitQuoteOrCodeBlock(): boolean {
+    const range = selectionRange(true);
+    if (!range) return false;
+    const container = enclosingQuoteOrCode(range.startContainer);
+    if (!container || !container.contains(range.endContainer)) return false;
+    remember();
+    const paragraph = doc.createElement('p');
+    paragraph.dataset.meldriftSoftBreak = 'block';
+    // Give WebKit a concrete position in the new paragraph; an empty
+    // paragraph boundary can otherwise retain the quote/code typing style.
+    const caret = doc.createElement('span');
+    caret.dataset.meldriftEscapeCaret = '';
+    caret.append(doc.createTextNode('\u200b'));
+    paragraph.append(caret, doc.createElement('br'));
+    container.after(paragraph);
+    if (!container.textContent && !container.querySelector('img, input, hr')) container.remove();
+    placeCaret(caret.firstChild!, 1);
+    notify();
+    return true;
+  }
+
+  /** Enter adds a line inside an existing quote or code block. */
+  function insertQuoteOrCodeLine(): boolean {
+    const range = selectionRange(true);
+    if (!range) return false;
+    const start = range.startContainer.nodeType === 1 ? range.startContainer as HTMLElement : range.startContainer.parentElement;
+    const pre = start?.closest<HTMLElement>('pre');
+    if (pre && element.contains(pre) && pre.contains(range.endContainer)) {
+      remember();
+      insertText('\n');
+      // A trailing newline alone is not a stable caret position in WebKit.
+      const caret = doc.createElement('span');
+      caret.dataset.meldriftEscapeCaret = '';
+      caret.append(doc.createTextNode('\u200b'));
+      const caretRange = selectionRange();
+      if (caretRange) {
+        caretRange.insertNode(caret);
+        placeCaret(caret.firstChild!, 1);
+      }
+      notify();
+      return true;
+    }
+    const quote = start?.closest<HTMLElement>('blockquote');
+    if (!quote || !element.contains(quote) || !quote.contains(range.endContainer)) return false;
+    const nearestBlock = editableBlock(range);
+    if (nearestBlock && (!quote.contains(nearestBlock) || !/^(P|DIV)$/.test(nearestBlock.tagName))) return false;
+    const block = nearestBlock || quote;
+    remember();
+    range.deleteContents();
+    range.collapse(true);
+    const lineBreak = doc.createElement('br');
+    range.insertNode(lineBreak);
+    const caret = doc.createTextNode('');
+    lineBreak.after(caret);
+    const remainder = doc.createRange();
+    remainder.setStartAfter(caret);
+    remainder.setEnd(block, block.childNodes.length);
+    const trailing = remainder.cloneContents();
+    if (!trailing.textContent && !trailing.querySelector('br, img, input, hr')) block.append(doc.createElement('br'));
+    placeCaret(caret, 0);
+    notify();
+    return true;
+  }
+
+  /** Insert a line break with an unformatted caret, preserving content on both sides. */
+  function insertUnformattedBreak(): boolean {
+    const range = selectionRange(true);
+    if (!range) return false;
+    remember();
+    range.deleteContents();
+    range.collapse(true);
+
+    let top: Node = range.startContainer;
+    while (top !== element && top.parentNode !== element) {
+      if (!top.parentNode) return false;
+      top = top.parentNode;
+    }
+
+    if (top === element) {
+      const paragraph = doc.createElement('p');
+      paragraph.dataset.meldriftSoftBreak = 'block';
+      paragraph.append(doc.createElement('br'));
+      range.insertNode(paragraph);
+      placeCaret(paragraph, 0);
+      notify();
+      return true;
+    }
+
+    if (top.nodeType === 3) {
+      // Some browsers leave inline text directly in the editable root. Put
+      // the current inline run in a paragraph so its caret and line spacing
+      // use the same rules as every other Shift+Enter line.
+      const isBoundary = (node: Node) => node.nodeType === 1 &&
+        /^(BR|P|DIV|H[1-6]|UL|OL|BLOCKQUOTE|PRE|HR|NAV|ASIDE|SECTION|TABLE)$/.test((node as Element).tagName);
+      const offset = range.startOffset;
+      let first = top;
+      while (first.previousSibling && !isBoundary(first.previousSibling)) first = first.previousSibling;
+      const paragraph = doc.createElement('p');
+      paragraph.dataset.meldriftSoftBreak = 'line';
+      element.insertBefore(paragraph, first);
+      let current: Node | null = first;
+      while (current && !isBoundary(current)) {
+        const next: Node | null = current.nextSibling;
+        paragraph.append(current);
+        current = next;
+      }
+      const lineBreak = doc.createElement('br');
+      lineBreak.dataset.meldriftSoftLine = '';
+      const caret = createSoftLineCaret();
+      const lineRange = doc.createRange();
+      lineRange.setStart(top, offset);
+      lineRange.collapse(true);
+      lineRange.insertNode(lineBreak);
+      lineBreak.after(createSoftLineGap(), caret);
+      ensureSoftLinePlaceholder(caret, paragraph);
+      placeCaret(caret.firstChild!, 0);
+      notify();
+      return true;
+    }
+    const topElement = top as HTMLElement;
+    let listNumbers: number[] | undefined;
+    let listIndex = -1;
+    if (topElement.tagName === 'OL') {
+      const items = Array.from(topElement.children).filter(child => child.tagName === 'LI');
+      let item: Node | null = range.startContainer;
+      while (item && item.parentNode !== topElement && item !== topElement) item = item.parentNode;
+      listIndex = items.indexOf(item as Element);
+      const reversed = topElement.hasAttribute('reversed');
+      const step = reversed ? -1 : 1;
+      let number = topElement.hasAttribute('start') ? (topElement as HTMLOListElement).start : reversed ? items.length : 1;
+      listNumbers = items.map(child => {
+        if (child.hasAttribute('value')) number = (child as HTMLLIElement).value;
+        const current = number;
+        number += step;
+        return current;
+      });
+      // Reversed lists have an implicit start based on their original length.
+      if (reversed && !topElement.hasAttribute('start')) (topElement as HTMLOListElement).start = listNumbers[0] || 1;
+    }
+    const tailRange = range.cloneRange();
+    tailRange.setEnd(topElement, topElement.childNodes.length);
+    const tail = tailRange.extractContents();
+
+    if (/^(P|DIV)$/.test(topElement.tagName) && !topElement.hasAttribute('style')) {
+      // Keep a soft break in a normal paragraph. Splitting the content at the
+      // paragraph boundary places the caret outside any inline formatting.
+      const lineBreak = doc.createElement('br');
+      lineBreak.dataset.meldriftSoftLine = '';
+      const caret = createSoftLineCaret();
+      if (topElement.dataset.meldriftSoftBreak !== 'block') {
+        topElement.dataset.meldriftSoftBreak = 'line';
+      }
+      topElement.append(lineBreak, createSoftLineGap(), caret, tail);
+      ensureSoftLinePlaceholder(caret, topElement);
+      placeCaret(caret.firstChild!, 0);
+    } else {
+      // A heading, list, quote, or code block cannot contain an unformatted
+      // paragraph. Split its outermost block around a new paragraph instead.
+      const following = topElement.cloneNode(false) as HTMLElement;
+      following.append(tail);
+      if (/^(UL|OL)$/.test(topElement.tagName)) {
+        const first = following.firstElementChild;
+        if (first?.tagName === 'LI' && !first.textContent && !first.querySelector('input, img, hr, br')) {
+          first.remove();
+          listIndex++;
+        }
+        if (listNumbers && listNumbers[listIndex] !== undefined) (following as HTMLOListElement).start = listNumbers[listIndex];
+      }
+      const paragraph = doc.createElement('p');
+      paragraph.dataset.meldriftSoftBreak = 'block';
+      paragraph.append(doc.createElement('br'));
+      topElement.after(paragraph);
+      if (following.textContent || following.querySelector('br, input, img, hr')) paragraph.after(following);
+      placeCaret(paragraph, 0);
+    }
+    notify();
+    return true;
+  }
+
+  function delimiterAtRange(range: Range): HTMLElement | null {
+    const node = range.startContainer.nodeType === 1 ? range.startContainer as HTMLElement : range.startContainer.parentElement;
+    const delimiter = node?.closest<HTMLElement>('[data-meldrift-delimiter]');
+    return delimiter && delimiter.contains(range.endContainer) ? delimiter : null;
+  }
+
+  function offsetInside(node: HTMLElement, endpoint: Node, offset: number): number {
+    const range = doc.createRange();
+    range.selectNodeContents(node);
+    range.setEnd(endpoint, offset);
+    return range.toString().length;
+  }
+
+  function outermostInlineOwner(owner: HTMLElement): HTMLElement {
+    let outermost = owner;
+    let parent = owner.parentElement;
+    while (parent && parent !== element && !/^(P|DIV|LI|H[1-6])$/.test(parent.tagName)) {
+      if (inlineSyntax(parent)) outermost = parent;
+      parent = parent.parentElement;
+    }
+    return outermost;
+  }
+
+  function removeVisibleDelimiters() {
+    element.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
+  }
+
+  /** The node next to a caret in one direction, without leaving its block. */
+  function nodeBeside(container: Node, offset: number, backward: boolean): Node | null {
+    const step = (node: Node) => backward ? node.previousSibling : node.nextSibling;
+    let next: Node | null;
+    let level: Node | null;
+    if (container.nodeType === 3) {
+      if (backward ? offset > 0 : offset < (container.nodeValue || '').length) return null;
+      next = step(container);
+      level = container.parentNode;
+    } else {
+      next = container.childNodes[backward ? offset - 1 : offset] || null;
+      level = container;
+    }
+    for (;;) {
+      while (next?.nodeType === 3 && !next.nodeValue) next = step(next);
+      if (next) return next;
+      if (!level || level === element || /^(P|DIV|LI|H[1-6]|PRE|BLOCKQUOTE|ASIDE|UL|OL|NAV)$/.test((level as Element).tagName)) return null;
+      next = step(level);
+      level = level.parentNode;
+    }
+  }
+
+  /** The first or last text position inside a format, before any nested delimiter. */
+  function contentEdge(owner: HTMLElement, atStart: boolean): [Node, number] {
+    let node: Node = owner;
+    for (;;) {
+      let child = atStart ? node.firstChild : node.lastChild;
+      while (child?.nodeType === 3 && !child.nodeValue) child = atStart ? child.nextSibling : child.previousSibling;
+      if (child?.nodeType === 3) return [child, atStart ? 0 : (child.nodeValue || '').length];
+      if (!child || child.nodeType !== 1 || (child as HTMLElement).hasAttribute('data-meldrift-delimiter') ||
+          /^(BR|IMG|INPUT|HR)$/.test(child.nodeName)) break;
+      node = child;
+    }
+    return [node, atStart ? 0 : node.childNodes.length];
+  }
+
+  /**
+   * A caret at a delimiter edge has the same visual position as the text next
+   * to it. Keep it in that text so native typing and IME composition land
+   * inside the format (inner edge) or outside it (outer edge).
+   */
+  function normalizeDelimiterCaret(): boolean {
+    const range = selectionRange();
+    const delimiter = range && delimiterAtRange(range);
+    const owner = delimiter && delimiterOwner(delimiter);
+    if (!range || !delimiter || !owner) return false;
+    const offset = offsetInside(delimiter, range.startContainer, range.startOffset);
+    const length = (delimiter.textContent || '').length;
+    const open = delimiter.dataset.meldriftDelimiter === 'open';
+    let target: [Node, number] | null = null;
+    if (open ? offset === length : offset === 0) target = contentEdge(owner, open);
+    else if (open ? offset === 0 : offset === length) {
+      const neighbour = open ? delimiter.previousSibling : delimiter.nextSibling;
+      if (neighbour?.nodeType === 3 && neighbour.nodeValue) target = [neighbour, open ? neighbour.nodeValue.length : 0];
+    }
+    if (!target || target[0].nodeType !== 3) return false;
+    placeCaret(target[0], target[1]);
+    return true;
+  }
+
+  function visibleText(range: Range): string {
+    const fragment = range.cloneContents();
+    fragment.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
+    return (fragment.textContent || '').replace(/\u200b/g, '');
+  }
+
+  /**
+   * Browsers separate paragraphs with a div by default (e.g. after a heading),
+   * and copy the inline elements around the caret into the block that Enter
+   * creates, including editing markup. Make the caret's block a paragraph, and
+   * after Enter start a block without content of its own as a plain empty line
+   * so block shortcuts work in it.
+   */
+  function normalizeBlockAtCaret(afterEnter: boolean) {
+    const range = selectionRange();
+    let block = range && editableBlock(range);
+    if (range && block?.tagName === 'DIV' && block.parentNode === element) {
+      // Browsers separate paragraphs with a div by default, e.g. after a heading.
+      const paragraph = doc.createElement('p');
+      for (const attr of Array.from(block.attributes)) paragraph.setAttribute(attr.name, attr.value);
+      const caret: [Node, number] = range.startContainer === block ? [paragraph, range.startOffset] : [range.startContainer, range.startOffset];
+      paragraph.append(...Array.from(block.childNodes));
+      block.replaceWith(paragraph);
+      placeCaret(caret[0], caret[1]);
+      block = paragraph;
+    }
+    if (!afterEnter || !block || !/^(P|DIV|H[1-6]|LI)$/.test(block.tagName) || block.querySelector('img, input, hr, ul, ol') ||
+        (block.textContent || '').replace(/\u200b/g, '')) return;
+    if (!block.querySelector('br[data-meldrift-soft-line]')) delete block.dataset.meldriftSoftBreak;
+    if (block.childNodes.length === 1 && block.firstChild!.nodeName === 'BR') return;
+    block.replaceChildren(doc.createElement('br'));
+    placeCaret(block, 0);
+  }
+
+  /** A space kept visible at a line end becomes ordinary once text follows it, as in native typing. */
+  function settleSpaceBeforeCaret(typed: number) {
+    const range = selectionRange();
+    if (!range || range.startContainer.nodeType !== 3) return;
+    const text = range.startContainer as Text;
+    const index = range.startOffset - typed - 1;
+    const block = editableBlock(range);
+    if (!block || index < 0 || text.data[index] !== '\u00a0') return;
+    const before = doc.createRange();
+    before.selectNodeContents(block);
+    before.setEnd(text, index);
+    if (/\S$/.test(visibleText(before))) text.replaceData(index, 1, ' ');
+  }
+
+  /** Collapsible spaces disappear at a line edge or in a run; keep them visible like native typing. */
+  function keepSpaces(text: string, block: HTMLElement | null, node: Node, offset: number): string {
+    if (!block) return text;
+    const before = doc.createRange();
+    before.selectNodeContents(block);
+    before.setEnd(node, offset);
+    const after = doc.createRange();
+    after.selectNodeContents(block);
+    after.setStart(node, offset);
+    let result = text.replace(/ {2}/g, ' \u00a0');
+    if (!/[^\s]$/.test(visibleText(before))) result = result.replace(/^ /, '\u00a0');
+    if (!/^[^\s]/.test(visibleText(after))) result = result.replace(/ $/, '\u00a0');
+    return result;
+  }
+
+  function moveOutsideDelimiter(requireEnd = true, side: 'before' | 'after' = 'after'): boolean {
+    const range = selectionRange();
+    const delimiter = range && delimiterAtRange(range);
+    const owner = delimiter && delimiterOwner(delimiter);
+    if (!range || !delimiter || !owner) return false;
+    const offset = offsetInside(delimiter, range.startContainer, range.startOffset);
+    if (requireEnd && (side === 'after'
+      ? delimiter.dataset.meldriftDelimiter !== 'close' || offset !== (delimiter.textContent || '').length
+      : delimiter.dataset.meldriftDelimiter !== 'open' || offset !== 0)) return false;
+    const outermost = outermostInlineOwner(owner);
+    removeVisibleDelimiters();
+    const caret = doc.createElement('span');
+    // Remember that the caret left through the syntax, so an arrow key back
+    // toward the format can reveal it again.
+    caret.dataset.meldriftEscapeCaret = 'syntax';
+    caret.append(doc.createTextNode('\u200b'));
+    if (side === 'after') outermost.after(caret);
+    else outermost.before(caret);
+    placeCaret(caret.firstChild!, 1);
+    return true;
+  }
+
+  /** Edit a real delimiter, or continue in plain text after its closing end. */
+  function handleDelimiterInput(inputType: string, data: string | null): boolean {
+    const range = selectionRange(true);
+    if (!range || !/^(insertText|insertFromPaste|deleteContentBackward|deleteContentForward)$/.test(inputType)) return false;
+    let delimiter = delimiterAtRange(range);
+    let start = delimiter ? offsetInside(delimiter, range.startContainer, range.startOffset) : 0;
+    let end = delimiter ? offsetInside(delimiter, range.endContainer, range.endOffset) : 0;
+    if (range.collapsed && inputType.startsWith('delete')) {
+      // Deleting across a delimiter edge edits the neighbouring syntax rather
+      // than letting the browser remove characters of the display markup.
+      const backward = inputType === 'deleteContentBackward';
+      if (!delimiter || start === (backward ? 0 : (delimiter.textContent || '').length)) {
+        const beside = delimiter
+          ? nodeBeside(delimiter.parentNode!, Array.prototype.indexOf.call(delimiter.parentNode!.childNodes, delimiter) + (backward ? 0 : 1), backward)
+          : nodeBeside(range.startContainer, range.startOffset, backward);
+        if (beside?.nodeType !== 1 || !(beside as HTMLElement).hasAttribute('data-meldrift-delimiter')) return false;
+        delimiter = beside as HTMLElement;
+        start = end = backward ? (delimiter.textContent || '').length : 0;
+      }
+    }
+    const owner = delimiter && delimiterOwner(delimiter);
+    if (!delimiter || !owner) return false;
+    const value = delimiter.textContent || '';
+    const opening = delimiter.dataset.meldriftDelimiter === 'open';
+
+    // Typing at an edge of a delimiter belongs to the text on that side of it:
+    // inside the format at the inner edge, outside it at the outer edge.
+    const inner = opening ? start === value.length : start === 0;
+    const outer = opening ? start === 0 : start === value.length;
+    if (range.collapsed && inputType.startsWith('insert') && data && (inner || outer)) {
+      remember();
+      const block = editableBlock(range);
+      if (inner) {
+        const [node, offset] = contentEdge(owner, opening);
+        const inserted = keepSpaces(data, block, node, offset);
+        if (node.nodeType === 3) {
+          (node as Text).insertData(offset, inserted);
+          placeCaret(node, offset + inserted.length);
+        } else {
+          const text = doc.createTextNode(inserted);
+          node.insertBefore(text, node.childNodes[offset] || null);
+          placeCaret(text, inserted.length);
+        }
+      } else {
+        const parent = delimiter.parentNode!;
+        const index = Array.prototype.indexOf.call(parent.childNodes, delimiter) + (opening ? 0 : 1);
+        const text = doc.createTextNode(keepSpaces(data, block, parent, index));
+        if (opening) delimiter.before(text);
+        else delimiter.after(text);
+        placeCaret(text, text.length);
+      }
+      transform();
+      updateInlineSyntax();
+      notify();
+      return true;
+    }
+    if (range.collapsed && ((inputType === 'deleteContentBackward' && start === 0) ||
+        (inputType === 'deleteContentForward' && start === value.length))) return false;
+
+    const open = owner.previousSibling as HTMLElement | null;
+    const close = owner.nextSibling as HTMLElement | null;
+    if (!open || !close || open.nodeType !== 1 || close.nodeType !== 1 ||
+        open.dataset.meldriftDelimiter !== 'open' || close.dataset.meldriftDelimiter !== 'close') return false;
+    remember();
+    const openText = doc.createTextNode(open.textContent || '');
+    const closeText = doc.createTextNode(close.textContent || '');
+    const edited = delimiter === open ? openText : closeText;
+    open.replaceWith(openText);
+    close.replaceWith(closeText);
+    owner.replaceWith(...Array.from(owner.childNodes));
+
+    let left = start, right = end;
+    if (left === right && inputType === 'deleteContentBackward') left--;
+    if (left === right && inputType === 'deleteContentForward') right++;
+    const inserted = inputType.startsWith('insert') ? data || '' : '';
+    edited.replaceData(left, right - left, inserted);
+    let caretOffset = left + inserted.length;
+    let caretText = edited;
+    while (caretText.previousSibling?.nodeType === 3) {
+      const previous = caretText.previousSibling as Text;
+      caretOffset += previous.length;
+      previous.appendData(caretText.data);
+      caretText.remove();
+      caretText = previous;
+    }
+    while (caretText.nextSibling?.nodeType === 3) {
+      const next = caretText.nextSibling as Text;
+      caretText.appendData(next.data);
+      next.remove();
+    }
+    placeCaret(caretText, caretOffset);
+    transform();
+    notify();
+    return true;
+  }
+
+  function onBeforeInput(event: Event) {
+    const input = event as InputEvent;
+    if (!input.isComposing && !/Composition/.test(input.inputType)) endUnreportedComposition();
+    if (!composing && !input.isComposing) rememberStyleWrappers();
+    if (!composing && !input.isComposing && event.cancelable && handleDelimiterInput(input.inputType, input.data)) {
+      event.preventDefault();
+    } else if (input.inputType === 'historyUndo' || input.inputType === 'historyRedo') {
+      event.preventDefault();
+      history(input.inputType === 'historyRedo');
+    } else if (input.inputType === 'insertParagraph' && !composing && !input.isComposing && event.cancelable) {
+      const range = selectionRange();
+      if (range && canFinishCallout(range)) {
+        event.preventDefault();
+        remember();
+        applyDocumentRule(range, true);
+        notify();
+      } else if (insertQuoteOrCodeLine()) event.preventDefault();
+      else remember();
+    } else if (input.inputType === 'insertLineBreak' && !composing && !input.isComposing && event.cancelable && (insertQuoteOrCodeLine() || insertUnformattedBreak())) {
+      event.preventDefault();
+    } else if (input.inputType === 'deleteContentBackward' && !composing && !input.isComposing && event.cancelable && (removeSoftLineAtCaret() || exitEmptyFormatting())) {
+      event.preventDefault();
+    } else if (!composing && !input.isComposing) {
+      const selection = selectionRange(true);
+      const all = doc.createRange();
+      all.selectNodeContents(element);
+      fullSelectionDeleted = !!selection && !selection.collapsed && input.inputType.startsWith('delete') && !!all.toString() && selection.toString() === all.toString();
+      remember();
+      // A native deletion can join blocks, and browsers rebuild the moved
+      // content without the delimiter elements, leaving their text behind.
+      // Remove them first; the selection change shows them again afterwards.
+      if (input.inputType.startsWith('delete') || (selection && !selection.collapsed)) removeVisibleDelimiters();
+    }
+    // No browser edit follows a cancelled input.
+    if (event.defaultPrevented) knownStyleWrappers = null;
+  }
+  function onInput(event: Event) {
+    if (fullSelectionDeleted && !(element.textContent || '').trim() && !element.querySelector('img, hr, input')) {
+      fullSelectionDeleted = false;
+      const paragraph = doc.createElement('p');
+      paragraph.append(doc.createElement('br'));
+      element.replaceChildren(paragraph);
+      placeCaret(paragraph, 0);
+    }
+    fullSelectionDeleted = false;
+    if (!composing && !(event as InputEvent).isComposing) {
+      const { inputType, data } = event as InputEvent;
+      if (!inputType.startsWith('format')) removeBrowserStyleWrappers();
+      if (inputType === 'insertText' && data && /^\S/.test(data)) settleSpaceBeforeCaret(data.length);
+      normalizeBlockAtCaret(inputType === 'insertParagraph');
+      clearEscapeCaretMarkers(element, false);
+      transform();
+    }
+    notify();
+  }
+  function onCompositionStart() {
+    remember();
+    rememberStyleWrappers();
+    // The browser inserts composed text itself, so the caret must already be
+    // in the text that the composition belongs to.
+    if (!normalizeDelimiterCaret() && !moveOutsideDelimiter() && !moveOutsideDelimiter(true, 'before')) handleDelimiterInput('insertText', '');
+    guardEmptyBlock();
+    composing = true;
+  }
+  /**
+   * WebKit replaces the composed text on each update by deleting it, and when
+   * a deletion covers the whole text of a block it removes the block: a
+   * heading, quote or list item becomes a plain paragraph, its look kept with
+   * <b>. Composing in an empty block starts after a zero-width guard so the
+   * block never becomes empty; compositionend removes the guard.
+   */
+  function guardEmptyBlock() {
+    const range = selectionRange();
+    const block = range && editableBlock(range);
+    if (!range || !block || (block.textContent || '').replace(/[\u200b\s]/g, '') || block.querySelector('img, hr') ||
+        range.startContainer.parentElement?.closest('[data-meldrift-escape-caret]')) return;
+    const guard = doc.createElement('span');
+    guard.dataset.meldriftEscapeCaret = '';
+    guard.append(doc.createTextNode('\u200b'));
+    range.insertNode(guard);
+    // The guard holds the line open; the placeholder would stay after the text.
+    block.querySelectorAll('br').forEach(lineBreak => lineBreak.remove());
+    placeCaret(guard.firstChild!, 1);
+  }
+  function onCompositionEnd() {
+    composing = false;
+    compositionEndedAt = Date.now();
+    removeBrowserStyleWrappers();
+    clearEscapeCaretMarkers(element, false);
+    const range = selectionRange();
+    const block = range && editableBlock(range);
+    // A cancelled composition leaves an empty block that needs its placeholder.
+    if (block && !block.textContent && !block.querySelector('br, img, input, hr')) {
+      block.replaceChildren(doc.createElement('br'));
+      placeCaret(block, 0);
+    }
+    normalizeBlockAtCaret(false);
+    transform();
+    updateInlineSyntax();
+    notify();
+  }
+  // Pressing Enter while the last Hangul syllable is still composed can commit
+  // it without a compositionend event, or report that event late. Ordinary
+  // input then means the composition is over; otherwise every shortcut would
+  // stay disabled.
+  function endUnreportedComposition() {
+    if (composing) onCompositionEnd();
+  }
+
+  // Browsers leave different placeholder nodes behind when the last character
+  // in an editable element is deleted. Treat only those as empty; never discard
+  // meaningful text or embedded content while removing a format.
+  function emptyFormatting(node: Node, allowCheckbox = false): boolean {
+    if (node.nodeType === 3) return !(node.nodeValue || '').replace(/[\u200b\ufeff]/g, '');
+    if (node.nodeType !== 1) return false;
+    const tag = (node as Element).tagName;
+    if (tag === 'BR') return true;
+    if (tag === 'INPUT') return allowCheckbox && (node as HTMLInputElement).type === 'checkbox';
+    if (!/^(P|DIV|LI|H[1-6]|PRE|STRONG|B|EM|I|S|STRIKE|DEL|MARK|CODE|A|SPAN|U|SUB|SUP)$/.test(tag)) return false;
+    return Array.from(node.childNodes).every(child => emptyFormatting(child, allowCheckbox));
+  }
+
+  function emptyInlineAtCaret(range: Range): HTMLElement | null {
+    const inline = /^(STRONG|B|EM|I|S|STRIKE|DEL|MARK|CODE|A|SPAN|U|SUB|SUP)$/;
+    const isFormat = (node: Node) => node.nodeType === 1 && inline.test((node as Element).tagName) &&
+      ((node as Element).tagName !== 'SPAN' || /(?:font-weight|font-style|text-decoration|background|color)\s*:/i.test((node as Element).getAttribute('style') || ''));
+    let current: Node | null = range.startContainer;
+    while (current && current !== element) {
+      if (isFormat(current) &&
+          !(current as Element).closest('pre') && emptyFormatting(current)) return current as HTMLElement;
+      current = current.parentNode;
+    }
+
+    const node = range.startContainer;
+    let previous: Node | null = null;
+    if (node.nodeType === 3 && range.startOffset === 0) previous = node.previousSibling;
+    else if (node.nodeType === 1 && range.startOffset > 0) previous = node.childNodes[range.startOffset - 1];
+    return previous && isFormat(previous) &&
+      !(previous as Element).closest('pre') && emptyFormatting(previous) ? previous as HTMLElement : null;
+  }
+
+  function removeSoftLineAtCaret(): boolean {
+    const range = selectionRange();
+    if (!range) return false;
+    let node: Node | null = range.startContainer;
+    let offset = range.startOffset;
+    // Find the node immediately before the caret without crossing text or a
+    // block boundary. Empty text nodes are common around native selections.
+    while (node && node !== element) {
+      if (node.nodeType === 3 && offset > 0) return false;
+      const previous: Node | null = node.nodeType === 3 ? node.previousSibling : node.childNodes[offset - 1] || null;
+      if (previous) {
+        if (previous.nodeType === 3 && !previous.nodeValue) {
+          node = previous;
+          offset = 0;
+          continue;
+        }
+        if (previous.nodeType === 1 && (previous as HTMLElement).hasAttribute('data-meldrift-soft-caret') && !previous.textContent) {
+          node = previous;
+          offset = 0;
+          continue;
+        }
+        if (previous.nodeType !== 1 || !(previous as HTMLElement).hasAttribute('data-meldrift-soft-gap')) return false;
+        const gap = previous as HTMLElement;
+        const lineBreak = gap.previousSibling;
+        if (!(lineBreak && lineBreak.nodeName === 'BR' && (lineBreak as HTMLElement).hasAttribute('data-meldrift-soft-line'))) return false;
+        const parent = gap.parentNode;
+        if (!parent) return false;
+        remember();
+        const position = Array.prototype.indexOf.call(parent.childNodes, lineBreak);
+        gap.remove();
+        lineBreak.parentNode?.removeChild(lineBreak);
+        if (parent.nodeType === 1 && (parent as HTMLElement).dataset.meldriftSoftBreak === 'line' && !(parent as HTMLElement).querySelector('br[data-meldrift-soft-line]')) {
+          delete (parent as HTMLElement).dataset.meldriftSoftBreak;
+        }
+        placeCaret(parent, position);
+        notify();
+        return true;
+      }
+      if (node.nodeType === 1 && /^(P|DIV|LI|H[1-6]|PRE)$/.test((node as HTMLElement).tagName)) return false;
+      const parent: Node | null = node.parentNode;
+      if (!parent) return false;
+      offset = Array.prototype.indexOf.call(parent.childNodes, node);
+      node = parent;
+    }
+    return false;
+  }
+
+  function exitEmptyContainer(item: HTMLElement, container: HTMLElement): void {
+    const rest = container.cloneNode(false) as HTMLElement;
+    // Preserve numbering when an ordered list is split around an empty item.
+    if (container.tagName === 'OL') {
+      const items = Array.from(container.children).filter(child => child.tagName === 'LI');
+      const next = item.nextElementSibling as HTMLLIElement | null;
+      const reversed = container.hasAttribute('reversed');
+      const step = reversed ? -1 : 1;
+      let number = container.hasAttribute('start') ? (container as HTMLOListElement).start : reversed ? items.length : 1;
+      for (const current of items) {
+        if (current.hasAttribute('value')) number = (current as HTMLLIElement).value;
+        if (current === item) break;
+        number += step;
+      }
+      const nextNumber = next?.hasAttribute('value') ? next.value : number + step;
+      (rest as HTMLOListElement).start = nextNumber;
+    }
+    while (item.nextSibling) rest.append(item.nextSibling);
+    const paragraph = doc.createElement('p');
+    paragraph.append(doc.createElement('br'));
+    container.after(paragraph);
+    if (rest.children.length) paragraph.after(rest);
+    item.remove();
+    if (!container.children.length) container.remove();
+    placeCaret(paragraph, 0);
+  }
+
+  function exitEmptyFormatting(): boolean {
+    const range = selectionRange();
+    if (!range) return false;
+    const inline = emptyInlineAtCaret(range);
+    if (inline && inline.parentNode) {
+      remember();
+      const before = inline.previousSibling as HTMLElement | null;
+      const after = inline.nextSibling as HTMLElement | null;
+      if (before?.dataset?.meldriftDelimiter === 'open') before.remove();
+      if (after?.dataset?.meldriftDelimiter === 'close') after.remove();
+      const parent = inline.parentNode;
+      const offset = Array.prototype.indexOf.call(parent.childNodes, inline);
+      inline.remove();
+      placeCaret(parent, offset);
+      notify(); return true;
+    }
+    let block = editableBlock(range);
+    // WebKit can leave the caret on the editable root after deleting a whole
+    // heading, rather than placing it inside the remaining empty element.
+    if (!block && range.startContainer === element) {
+      const candidates = [element.childNodes[range.startOffset - 1], element.childNodes[range.startOffset]];
+      const emptyHeading = candidates.find(node => node?.nodeType === 1 && /^(H[1-6]|PRE)$/.test((node as Element).tagName) && emptyFormatting(node));
+      if (emptyHeading) block = emptyHeading as HTMLElement;
+    }
+    if (!block) return false;
+    if (/^(H[1-6]|PRE)$/.test(block.tagName) && emptyFormatting(block)) {
+      remember();
+      const paragraph = doc.createElement('p'); paragraph.append(doc.createElement('br'));
+      block.replaceWith(paragraph); placeCaret(paragraph, 0); notify(); return true;
+    }
+    if (block.tagName === 'LI' && emptyFormatting(block, true) && /^(UL|OL)$/.test(block.parentElement?.tagName || '')) {
+      remember(); exitEmptyContainer(block, block.parentElement!); notify(); return true;
+    }
+    if (/^(P|DIV)$/.test(block.tagName) && emptyFormatting(block) && block.parentElement?.tagName === 'BLOCKQUOTE') {
+      remember(); exitEmptyContainer(block, block.parentElement); notify(); return true;
+    }
+    return false;
+  }
+
+  function inlineSyntax(node: HTMLElement): [string, string] | null {
+    if (node.closest(UNREVEALED_SYNTAX) || node.hasAttribute('data-meldrift-syntax-suppressed')) return null;
+    const sourceOpen = node.getAttribute('data-meldrift-source-open');
+    const sourceClose = node.getAttribute('data-meldrift-source-close');
+    if (sourceOpen !== null && sourceClose !== null) return [sourceOpen, sourceClose];
+    switch (node.tagName) {
+      case 'STRONG': case 'B': return ['**', '**'];
+      case 'EM': case 'I': return ['*', '*'];
+      case 'S': case 'STRIKE': case 'DEL': return ['~~', '~~'];
+      case 'MARK': return ['==', '=='];
+      case 'CODE': {
+        const runs = (node.textContent || '').match(/`+/g) || [];
+        let longest = 0;
+        for (const run of runs) longest = Math.max(longest, run.length);
+        const delimiter = '`'.repeat(longest + 1);
+        return [delimiter, delimiter];
+      }
+      case 'A': {
+        const href = node.getAttribute('href');
+        if (href === null) return null;
+        const title = node.getAttribute('title');
+        return ['[', `](${href}${title === null ? '' : ` "${title.replace(/"/g, '\\"')}"`})`];
+      }
+      case 'SUB': return ['~', '~'];
+      case 'SUP': return ['^', '^'];
+      case 'SPAN': {
+        const style = node.getAttribute('style');
+        return style === null ? null : [`<span style="${style}">`, '</span>'];
+      }
+      case 'U': case 'SMALL': case 'KBD': case 'RUBY': case 'RT': case 'FONT': {
+        const name = node.tagName.toLowerCase();
+        return [`<${name}>`, `</${name}>`];
+      }
+      default: return null;
+    }
+  }
+
+  function enclosingInlineFormatting(range: Range): HTMLElement | null {
+    const block = editableBlock(range);
+    if (!block || block.tagName === 'PRE') return null;
+    let node = range.startContainer.nodeType === 1 ? range.startContainer as HTMLElement : range.startContainer.parentElement;
+    let outermost: HTMLElement | null = null;
+    while (node && node !== block && node !== element) {
+      if (inlineSyntax(node)) outermost = node;
+      node = node.parentElement;
+    }
+    return outermost;
+  }
+
+  function delimiterOwner(delimiter: HTMLElement): HTMLElement | null {
+    const adjacent = delimiter.dataset.meldriftDelimiter === 'open' ? delimiter.nextSibling : delimiter.previousSibling;
+    return adjacent?.nodeType === 1 && inlineSyntax(adjacent as HTMLElement) ? adjacent as HTMLElement : null;
+  }
+
+  function showInlineDelimiters(node: HTMLElement, syntax: [string, string]): [HTMLElement, HTMLElement] {
+    let open = node.previousSibling as HTMLElement | null;
+    let close = node.nextSibling as HTMLElement | null;
+    if (!open || open.nodeType !== 1 || open.dataset.meldriftDelimiter !== 'open') {
+      open = doc.createElement('span');
+      open.dataset.meldriftDelimiter = 'open';
+      open.textContent = syntax[0];
+      node.before(open);
+    }
+    if (!close || close.nodeType !== 1 || close.dataset.meldriftDelimiter !== 'close') {
+      close = doc.createElement('span');
+      close.dataset.meldriftDelimiter = 'close';
+      close.textContent = syntax[1];
+      node.after(close);
+    }
+    return [open, close];
+  }
+
+  /** Real editable delimiters are present only around the active format. */
+  function updateInlineSyntax() {
+    if (composing || destroyed) return;
+    normalizeDelimiterCaret();
+    const range = selectionRange(true);
+    const active = new Map<HTMLElement, [string, string]>();
+    if (range) {
+      const collect = (selected: Node) => {
+        let node = selected.nodeType === 1 ? selected as HTMLElement : selected.parentElement;
+        const delimiter = node?.closest<HTMLElement>('[data-meldrift-delimiter]');
+        if (delimiter) node = delimiterOwner(delimiter);
+        if (!node || node.closest(`${UNREVEALED_SYNTAX}, sup[id^="fnref-"]`)) return;
+        while (node && node !== element) {
+          if (/^(P|DIV|LI|H[1-6]|PRE)$/.test(node.tagName)) break;
+          const syntax = inlineSyntax(node);
+          if (syntax) active.set(node, syntax);
+          node = node.parentElement;
+        }
+      };
+      collect(range.startContainer);
+      collect(range.endContainer);
+      if (range.collapsed) {
+        const start = range.startContainer;
+        const parent = start.nodeType === 1 ? start as HTMLElement : start.parentElement;
+        if (parent && !parent.closest('[data-meldrift-delimiter]')) {
+          let before: Node | null = null;
+          let after: Node | null = null;
+          if (start.nodeType === 3) {
+            if (range.startOffset === 0) before = start.previousSibling;
+            if (range.startOffset === (start.nodeValue || '').length) after = start.nextSibling;
+          } else {
+            before = start.childNodes[range.startOffset - 1] || null;
+            after = start.childNodes[range.startOffset] || null;
+          }
+          while (before?.nodeType === 3 && !before.nodeValue) before = before.previousSibling;
+          while (after?.nodeType === 3 && !after.nodeValue) after = after.nextSibling;
+          if (before?.nodeType === 1) collect(before);
+          if (after?.nodeType === 1) collect(after);
+        }
+      }
+    }
+    element.querySelectorAll<HTMLElement>('[data-meldrift-delimiter]').forEach(delimiter => {
+      const owner = delimiterOwner(delimiter);
+      if (!owner || !active.has(owner)) delimiter.remove();
+    });
+    active.forEach((syntax, node) => showInlineDelimiters(node, syntax));
+    const entry = arrowEntry;
+    arrowEntry = null;
+    if (entry && range?.collapsed) stopAtOuterEdge(range, active, entry);
+  }
+
+  /** Whether a collapsed caret is at the block edge that a deletion would cross. */
+  function deletionJoinsBlocks(backward: boolean): boolean {
+    const range = selectionRange();
+    const block = range && editableBlock(range);
+    if (!range || !block) return false;
+    const side = doc.createRange();
+    side.selectNodeContents(block);
+    if (backward) side.setEnd(range.startContainer, range.startOffset);
+    else side.setStart(range.startContainer, range.startOffset);
+    return !visibleText(side) && !side.cloneContents().querySelector('br, img, input, hr');
+  }
+
+  /** Formats whose delimiters are currently displayed. */
+  function revealedFormats(): Set<HTMLElement> {
+    const owners = new Set<HTMLElement>();
+    element.querySelectorAll<HTMLElement>('[data-meldrift-delimiter]').forEach(delimiter => {
+      const owner = delimiterOwner(delimiter);
+      if (owner) owners.add(owner);
+    });
+    return owners;
+  }
+
+  /**
+   * While a format is hidden, its inner edge and the text beside it look the
+   * same, and browsers often place an arrow-key caret at the inner edge. When
+   * that reveals the format, put the caret on the outer edge of the syntax
+   * instead, so moving in does not skip over the delimiters.
+   */
+  function stopAtOuterEdge(range: Range, active: Map<HTMLElement, [string, string]>, entry: { backward: boolean; revealed: Set<HTMLElement> }) {
+    let target: HTMLElement | null = null;
+    for (const node of active.keys()) {
+      if (entry.revealed.has(node) || !node.contains(range.startContainer)) continue;
+      const rest = doc.createRange();
+      if (entry.backward) {
+        rest.setStart(range.startContainer, range.startOffset);
+        rest.setEnd(node, node.childNodes.length);
+      } else {
+        rest.setStart(node, 0);
+        rest.setEnd(range.startContainer, range.startOffset);
+      }
+      if (!visibleText(rest) && (!target || node.contains(target))) target = node;
+    }
+    if (!target) return;
+    const delimiter = (entry.backward ? target.nextSibling : target.previousSibling) as HTMLElement | null;
+    if (!delimiter?.firstChild || delimiter.nodeType !== 1 || !delimiter.hasAttribute('data-meldrift-delimiter')) return;
+    placeCaret(delimiter.firstChild, entry.backward ? (delimiter.textContent || '').length : 0);
+    normalizeDelimiterCaret();
+  }
+
+  // The caret last seen in a code block, restored after choosing its language.
+  let codeCaret: [Node, number] | null = null;
+  const languagePicker = createCodeLanguagePicker(doc, options.codeLanguages || codeLanguages, {
+    select(pre, language) {
+      if (!element.contains(pre)) return;
+      remember();
+      setCodeLanguage(pre, language);
+      notify();
+    },
+    leave(pre) {
+      if (!element.contains(pre)) return;
+      element.focus();
+      const code = pre.querySelector(':scope > code') || pre;
+      if (codeCaret && pre.contains(codeCaret[0])) placeCaret(codeCaret[0], codeCaret[1]);
+      else placeCaret(code, code.childNodes.length);
+    },
+  });
+
+  function setCodeLanguage(pre: HTMLElement, language: string) {
+    let code = pre.querySelector<HTMLElement>(':scope > code');
+    if (!code) {
+      // A block made with formatBlock has no code element to carry the class.
+      code = doc.createElement('code');
+      code.append(...Array.from(pre.childNodes));
+      pre.append(code);
+      if (codeCaret?.[0] === pre) codeCaret = [code, codeCaret[1]];
+    }
+    const classes = Array.from(code.classList).filter(name => !name.startsWith('language-'));
+    if (language) classes.push(`language-${language}`);
+    if (classes.length) code.className = classes.join(' ');
+    else code.removeAttribute('class');
+  }
+
+  /** Show the language input below the code block that holds the caret. */
+  function updateCodeLanguage() {
+    if (destroyed || languagePicker.focused()) return;
+    const range = selectionRange(true);
+    const node = range && (range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement);
+    const pre = node?.closest<HTMLElement>('pre') || null;
+    if (range && pre) codeCaret = [range.startContainer, range.startOffset];
+    languagePicker.show(pre && element.contains(pre) ? pre : null);
+  }
+
+  /** End all inline formatting at the caret without changing the block. */
+  function exitInlineFormatting(): boolean {
+    const range = selectionRange();
+    if (!range) return false;
+    const block = editableBlock(range);
+    const outermost = enclosingInlineFormatting(range);
+    if (!block) return false;
+    if (!outermost || !outermost.parentNode) return false;
+
+    remember();
+    removeVisibleDelimiters();
+    const afterRange = range.cloneRange();
+    afterRange.setEnd(outermost, outermost.childNodes.length);
+    const trailing = outermost.cloneNode(false) as HTMLElement;
+    trailing.append(afterRange.extractContents());
+    const hasContent = (part: HTMLElement) => !!part.textContent || !!part.querySelector('br, img, input, hr');
+    const beforeHasContent = hasContent(outermost);
+    const caret = doc.createElement('span');
+    caret.dataset.meldriftEscapeCaret = '';
+    caret.append(doc.createTextNode('\u200b'));
+    if (hasContent(trailing)) {
+      // An id identifies one element; keep it on the surviving first half.
+      if (beforeHasContent) trailing.removeAttribute('id');
+      outermost.after(caret, trailing);
+    } else outermost.after(caret);
+    if (!beforeHasContent) outermost.remove();
+    if (!block.textContent && !block.querySelector('br, img, input, hr')) block.append(doc.createElement('br'));
+    placeCaret(caret.firstChild!, 1);
+    notify();
+    return true;
+  }
+
+  function exitInlineFormattingAtEnd(): boolean {
+    const range = selectionRange();
+    if (!range) return false;
+    const outermost = enclosingInlineFormatting(range);
+    if (!outermost) return false;
+    if ((outermost.nextSibling as HTMLElement | null)?.dataset?.meldriftDelimiter === 'close') return false;
+    const remaining = range.cloneRange();
+    remaining.setEnd(outermost, outermost.childNodes.length);
+    const tail = remaining.cloneContents();
+    if (tail.textContent || tail.querySelector('br, img, input, hr')) return false;
+    return exitInlineFormatting();
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    arrowEntry = null;
+    // Keys that an IME consumes are not editing commands. Safari sends the
+    // Enter that confirms a Japanese conversion after compositionend, with
+    // keyCode 229 or right after that event; a real line break still arrives
+    // as a separate key press or as beforeinput.
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && Date.now() - compositionEndedAt < 50) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      history(event.shiftKey);
+      return;
+    }
+    if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (exitQuoteOrCodeBlock() || moveOutsideDelimiter(false) || exitInlineFormatting())) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'ArrowDown' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && exitQuoteOrCodeOnArrowDown()) {
+      event.preventDefault();
+      return;
+    }
+    if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+        moveOutsideDelimiter(true, event.key === 'ArrowLeft' ? 'before' : 'after')) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'ArrowRight' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && exitInlineFormattingAtEnd()) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) moveOutsideDelimiter();
+    if (/^(Backspace|Delete|ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(event.key)) {
+      const range = selectionRange();
+      const marker = range?.startContainer.parentElement?.closest<HTMLElement>('[data-meldrift-escape-caret]');
+      if (marker?.parentNode && marker.textContent === '\u200b' && range?.startContainer === marker.firstChild && range.startOffset === 1) {
+        const horizontal = (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+        let neighbour = event.key === 'ArrowLeft' ? marker.previousSibling : marker.nextSibling;
+        while (neighbour?.nodeType === 3 && !neighbour.nodeValue) neighbour = event.key === 'ArrowLeft' ? neighbour.previousSibling : neighbour.nextSibling;
+        const syntax = horizontal && marker.dataset.meldriftEscapeCaret === 'syntax' && neighbour?.nodeType === 1
+          ? inlineSyntax(neighbour as HTMLElement) : null;
+        if (syntax) {
+          // Moving back toward a format that the caret has just left reveals
+          // its syntax with the caret on the delimiter's outer edge.
+          marker.remove();
+          const [open, close] = showInlineDelimiters(neighbour as HTMLElement, syntax);
+          if (event.key === 'ArrowLeft') placeCaret(close.firstChild!, (close.textContent || '').length);
+          else placeCaret(open.firstChild!, 0);
+          event.preventDefault();
+          return;
+        }
+        // At a line edge there is no text to move into; staying in the marker
+        // keeps the adjacent format hidden.
+        if (!horizontal || neighbour || marker.dataset.meldriftEscapeCaret !== 'syntax') {
+          const parent = marker.parentNode;
+          const offset = Array.prototype.indexOf.call(parent.childNodes, marker);
+          marker.remove();
+          placeCaret(parent, offset);
+        }
+      }
+    }
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      arrowEntry = { backward: event.key === 'ArrowLeft', revealed: revealedFormats() };
+    }
+    if ((event.key === 'Backspace' || event.key === 'Delete') && deletionJoinsBlocks(event.key === 'Backspace')) {
+      // WebKit fixes the deletion before beforeinput, so clean up here.
+      removeVisibleDelimiters();
+    }
+    if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && (insertQuoteOrCodeLine() || insertUnformattedBreak())) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (removeSoftLineAtCaret() || exitEmptyFormatting())) {
+      event.preventDefault(); return;
+    }
+    const range = selectionRange();
+    if (!range) return;
+    if (event.key === 'Enter' && !event.shiftKey && canFinishCallout(range)) {
+      event.preventDefault();
+      remember();
+      applyDocumentRule(range, true);
+      notify();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && insertQuoteOrCodeLine()) {
+      event.preventDefault();
+      return;
+    }
+    const block = editableBlock(range);
+    if (!block) return;
+    if (event.key === 'Enter' && !event.shiftKey && isPlainBlock(block) && /^(P|DIV)$/.test(block.tagName)) {
+      const text = (block.textContent || '').replace(/\u00a0/g, ' ');
+      if (textBeforeCaret(range, block) === text && /^```[\w-]*\s*$/.test(text)) {
+        event.preventDefault(); remember();
+        const pre = doc.createElement('pre'), code = doc.createElement('code');
+        const language = text.slice(3).trim();
+        if (language) code.className = `language-${language}`;
+        code.append(doc.createElement('br')); pre.append(code); block.replaceWith(pre);
+        placeCaret(code, 0); notify(); return;
+      }
+      if (textBeforeCaret(range, block) === text && /^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) {
+        event.preventDefault(); remember();
+        const hr = doc.createElement('hr'), paragraph = doc.createElement('p');
+        paragraph.append(doc.createElement('br')); block.replaceWith(hr, paragraph);
+        placeCaret(paragraph, 0); notify(); return;
+      }
+    }
+  }
+  function onPaste(event: ClipboardEvent) {
+    event.preventDefault();
+    const text = event.clipboardData?.getData('text/plain') || '';
+    if (!text) return;
+    if (handleDelimiterInput('insertFromPaste', text)) return;
+    remember();
+    rememberStyleWrappers();
+    let inserted = false;
+    try { inserted = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text); } catch { /* fallback below */ }
+    if (!inserted && insertText(text)) notify();
+  }
+  function onDrop(event: DragEvent) { event.preventDefault(); }
+  function onSelectionChange() { updateInlineSyntax(); updateCodeLanguage(); }
+  function onViewportChange() { languagePicker.position(); }
+  function onMouseDown() { arrowEntry = null; }
+  function onChange(event: Event) {
+    const target = event.target as HTMLInputElement;
+    if (target.tagName === 'INPUT' && target.type === 'checkbox') {
+      remember();
+      target.toggleAttribute('checked', target.checked);
+      notify();
+    }
+  }
+  element.addEventListener('beforeinput', onBeforeInput);
+  element.addEventListener('input', onInput);
+  element.addEventListener('compositionstart', onCompositionStart);
+  element.addEventListener('compositionend', onCompositionEnd);
+  element.addEventListener('keydown', onKeyDown);
+  element.addEventListener('paste', onPaste);
+  element.addEventListener('drop', onDrop);
+  element.addEventListener('mousedown', onMouseDown);
+  element.addEventListener('change', onChange);
+  doc.addEventListener('selectionchange', onSelectionChange);
+  doc.addEventListener('scroll', onViewportChange, true);
+  doc.defaultView?.addEventListener('resize', onViewportChange);
+  setMarkdown(options.content || '');
+
+  return {
+    getHTML: outputHTML,
+    setMarkdown,
+    exec,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      clearEscapeCaretMarkers(element, true);
+      stripInlineEditingMarkup(element);
+      doc.removeEventListener('selectionchange', onSelectionChange);
+      doc.removeEventListener('scroll', onViewportChange, true);
+      doc.defaultView?.removeEventListener('resize', onViewportChange);
+      languagePicker.destroy();
+      element.removeEventListener('beforeinput', onBeforeInput);
+      element.removeEventListener('input', onInput);
+      element.removeEventListener('compositionstart', onCompositionStart);
+      element.removeEventListener('compositionend', onCompositionEnd);
+      element.removeEventListener('keydown', onKeyDown);
+      element.removeEventListener('paste', onPaste);
+      element.removeEventListener('drop', onDrop);
+      element.removeEventListener('mousedown', onMouseDown);
+      element.removeEventListener('change', onChange);
+      ['contenteditable', 'role', 'aria-multiline'].forEach((name, index) => previousAttributes[index] === null ? element.removeAttribute(name) : element.setAttribute(name, previousAttributes[index]!));
+    },
+  };
+}

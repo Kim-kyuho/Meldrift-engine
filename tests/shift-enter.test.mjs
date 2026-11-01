@@ -1,0 +1,318 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { createEditor } from '../dist/index.js';
+
+function setup(html) {
+  const window = new JSDOM('<div id="editor"></div>').window;
+  const element = window.document.querySelector('#editor');
+  const editor = createEditor(element);
+  element.innerHTML = html;
+  return { window, element, editor };
+}
+
+function select(window, node, start, end = start) {
+  const range = window.document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function shiftEnter(window, element, options = {}) {
+  const event = new window.KeyboardEvent('keydown', {
+    key: 'Enter', shiftKey: true, bubbles: true, cancelable: true, ...options,
+  });
+  element.dispatchEvent(event);
+  return event;
+}
+
+function insertAtCaret(window, value) {
+  const range = window.getSelection().getRangeAt(0);
+  const node = window.document.createTextNode(value);
+  range.insertNode(node);
+  return node;
+}
+
+const styleSelector = 'strong, b, em, i, del, s, mark, code, a, h1, h2, h3, h4, h5, h6, blockquote, li, pre';
+
+for (const tag of ['strong', 'em']) {
+  for (const offset of [2, 4]) {
+    test(`Shift+Enter exits ${tag} at offset ${offset} while preserving text`, () => {
+      const { window, element } = setup(`<p>앞<${tag}>abcd</${tag}>뒤</p>`);
+      select(window, element.querySelector(tag).firstChild, offset);
+      assert.ok(shiftEnter(window, element).defaultPrevented);
+      const inserted = insertAtCaret(window, 'X');
+      assert.equal(inserted.parentElement.closest(styleSelector), null);
+      assert.equal(element.textContent.replace(/\n/g, ''), `앞${'abcd'.slice(0, offset)}X${'abcd'.slice(offset)}뒤`);
+      assert.equal([...element.querySelectorAll(tag)].map(item => item.textContent).join(''), 'abcd');
+      assert.ok(element.querySelector('br') || element.querySelectorAll('p').length > 1);
+    });
+  }
+}
+
+test('Shift+Enter exits all nested inline formatting and preserves both halves', () => {
+  const { window, element } = setup('<p>앞<strong><em>abcd</em></strong>뒤</p>');
+  select(window, element.querySelector('em').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+  assert.equal(element.textContent.replace(/\n/g, ''), '앞abXcd뒤');
+  assert.equal([...element.querySelectorAll('em')].map(item => item.textContent).join(''), 'abcd');
+});
+
+for (const [name, html, selector] of [
+  ['heading', '<h1>abcd</h1><p>뒤</p>', 'h1'],
+  ['list', '<ul><li>abcd</li><li>다음</li></ul><p>뒤</p>', 'li'],
+]) {
+  test(`Shift+Enter exits ${name} and preserves text after the caret`, () => {
+    const { window, element } = setup(html);
+    select(window, element.querySelector(selector).firstChild, 2);
+    assert.ok(shiftEnter(window, element).defaultPrevented);
+    const inserted = insertAtCaret(window, 'X');
+    assert.equal(inserted.parentElement.closest(styleSelector), null);
+    assert.ok(element.textContent.replace(/\n/g, '').startsWith('abXcd'));
+    assert.ok(element.textContent.includes('뒤'));
+    if (name === 'list') assert.ok(element.textContent.includes('다음'));
+  });
+}
+
+test('Shift+Enter replaces selected text without affecting adjacent content', () => {
+  const { window, element } = setup('<p>앞<strong>abcd</strong>뒤</p>');
+  select(window, element.querySelector('strong').firstChild, 1, 3);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+  assert.equal(element.textContent.replace(/\n/g, ''), '앞aXd뒤');
+});
+
+test('Shift+Enter does not interrupt text composition', () => {
+  const { window, element } = setup('<p><strong>가</strong></p>');
+  select(window, element.querySelector('strong').firstChild, 1);
+  element.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }));
+  const before = element.innerHTML;
+  assert.equal(shiftEnter(window, element, { isComposing: true }).defaultPrevented, false);
+  assert.equal(element.innerHTML, before);
+});
+
+test('a beforeinput-only line break also leaves formatting', () => {
+  const { window, element } = setup('<p><strong>abcd</strong></p>');
+  select(window, element.querySelector('strong').firstChild, 2);
+  const event = new window.InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  assert.ok(event.defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+  assert.equal(element.textContent.replace(/\n/g, ''), 'abXcd');
+});
+
+test('consecutive Shift+Enter presses produce two line breaks', () => {
+  const { window, element } = setup('<p><strong>끝</strong></p>');
+  select(window, element.querySelector('strong').firstChild, 1);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  const before = window.document.createRange();
+  before.selectNodeContents(element);
+  before.setEndBefore(inserted);
+  assert.equal(before.cloneContents().querySelectorAll('br').length, 2);
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+});
+
+test('Shift+Enter replaces a selection spanning paragraphs without losing the remaining text', () => {
+  const { window, element } = setup('<p><strong>abc</strong></p><p><em>def</em></p>');
+  const range = window.document.createRange();
+  range.setStart(element.querySelector('strong').firstChild, 1);
+  range.setEnd(element.querySelector('em').firstChild, 2);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+  assert.equal(element.textContent.replace(/\n/g, ''), 'aXf');
+  assert.equal(element.querySelector('strong')?.textContent, 'a');
+  assert.equal(element.querySelector('em')?.textContent, 'f');
+});
+
+for (const [attributes, expected] of [
+  ['start="3"', 4],
+  ['start="7" reversed', 6],
+]) {
+  test(`splitting an ordered list preserves numbering with ${attributes}`, () => {
+    const { window, element } = setup(`<ol ${attributes}><li>첫째</li><li>abcd</li><li>셋째</li></ol>`);
+    select(window, element.querySelectorAll('li')[1].firstChild, 2);
+    assert.ok(shiftEnter(window, element).defaultPrevented);
+    const lists = element.querySelectorAll('ol');
+    assert.equal(lists.length, 2);
+    assert.equal(lists[1].start, expected);
+    assert.equal(lists[1].querySelectorAll('li')[1].textContent, '셋째');
+  });
+}
+
+test('splitting an ordered list respects an explicit item value', () => {
+  const { window, element } = setup('<ol start="3"><li>첫째</li><li value="10">abcd</li><li>셋째</li></ol>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const following = element.querySelectorAll('ol')[1];
+  assert.ok(following);
+  const item = following.querySelector('li');
+  assert.ok(item.value === 10 || following.start === 10);
+  assert.equal(following.querySelectorAll('li')[1].textContent, '셋째');
+});
+
+test('an external selection is not changed by Shift+Enter', () => {
+  const { window, element } = setup('<p>문서</p>');
+  const outside = window.document.createElement('p');
+  outside.textContent = '다른 내용';
+  element.after(outside);
+  select(window, outside.firstChild, 1);
+  const before = element.innerHTML;
+  assert.equal(shiftEnter(window, element).defaultPrevented, false);
+  assert.equal(element.innerHTML, before);
+  assert.equal(outside.textContent, '다른 내용');
+});
+
+test('undo restores content and formatting after Shift+Enter', () => {
+  const { window, element } = setup('<p>앞<strong>abcd</strong>뒤</p>');
+  const before = element.innerHTML;
+  select(window, element.querySelector('strong').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+  assert.equal(element.innerHTML, before);
+});
+
+test('a soft break marks its paragraph so the host can style its line spacing', () => {
+  const { window, element } = setup('<p>첫 줄</p>');
+  select(window, element.querySelector('p').firstChild, 3);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.equal(element.querySelector('p').getAttribute('data-meldrift-soft-break'), 'line');
+  assert.equal(element.querySelectorAll('br[data-meldrift-soft-line]').length, 1);
+});
+
+test('a soft break is a plain line inside the paragraph without extra space', () => {
+  const { window, element } = setup('<p>첫 줄<br>둘째 줄<br>마지막 줄</p>');
+  element.className = 'editor-content';
+  const style = window.document.createElement('style');
+  style.textContent = readFileSync(new URL('../playground/style.css', import.meta.url), 'utf8');
+  window.document.head.append(style);
+  const paragraph = element.querySelector('p');
+  const before = window.getComputedStyle(paragraph).lineHeight;
+  select(window, paragraph.lastChild, paragraph.lastChild.length);
+  shiftEnter(window, element);
+  assert.equal(before, '1.6');
+  assert.equal(window.getComputedStyle(paragraph).lineHeight, before);
+  assert.equal(window.getComputedStyle(element.querySelector('[data-meldrift-soft-gap]')).display, 'none');
+});
+
+test('paragraphs made with Enter are separated by the paragraph margin', () => {
+  const { window, element } = setup('<p>첫 줄</p><p>둘째 줄</p>');
+  element.className = 'editor-content';
+  const style = window.document.createElement('style');
+  style.textContent = readFileSync(new URL('../playground/style.css', import.meta.url), 'utf8');
+  window.document.head.append(style);
+  const [first, second] = element.querySelectorAll('p');
+  assert.equal(window.getComputedStyle(first).marginBottom, '12.8px');
+  assert.equal(window.getComputedStyle(second).marginTop, '12.8px');
+  assert.equal(window.getComputedStyle(first).lineHeight, '1.6');
+});
+
+test('soft break markers distinguish the real break from the trailing caret placeholder', () => {
+  const { window, element } = setup('<p>끝</p>');
+  select(window, element.querySelector('p').firstChild, 1);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const breaks = element.querySelectorAll('br');
+  assert.equal(breaks.length, 2);
+  assert.equal(breaks[0].hasAttribute('data-meldrift-soft-line'), true);
+  assert.equal(breaks[1].hasAttribute('data-meldrift-soft-line'), false);
+  const gap = element.querySelector('[data-meldrift-soft-gap]');
+  assert.ok(gap);
+  assert.equal(gap.getAttribute('contenteditable'), 'false');
+  assert.equal(gap.getAttribute('aria-hidden'), 'true');
+});
+
+test('Backspace at a soft line start removes its break and gap together', () => {
+  const { window, element } = setup('<p>앞<strong>뒤</strong></p>');
+  select(window, element.querySelector('strong').firstChild, 0);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  select(window, element.querySelectorAll('strong')[1].firstChild, 0);
+  const event = new window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  assert.ok(event.defaultPrevented);
+  assert.equal(element.textContent, '앞뒤');
+  assert.equal(element.querySelector('[data-meldrift-soft-gap]'), null);
+  assert.equal(element.querySelector('br[data-meldrift-soft-line]'), null);
+  assert.equal(element.querySelector('p').hasAttribute('data-meldrift-soft-break'), false);
+  element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+  assert.ok(element.querySelector('[data-meldrift-soft-gap]'));
+  assert.ok(element.querySelector('br[data-meldrift-soft-line]'));
+});
+
+test('Backspace immediately after Shift+Enter removes the soft break', () => {
+  const { window, element } = setup('<p>첫 줄</p>');
+  select(window, element.querySelector('p').firstChild, 3);
+  shiftEnter(window, element);
+  const event = new window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  assert.ok(event.defaultPrevented);
+  assert.equal(element.textContent, '첫 줄');
+  assert.equal(element.querySelector('[data-meldrift-soft-gap]'), null);
+  assert.equal(element.querySelector('br[data-meldrift-soft-line]'), null);
+});
+
+test('root-level text gets the same soft-line styling without losing neighboring text', () => {
+  const { window, element } = setup('앞<strong>중간</strong>뒤');
+  const text = element.lastChild;
+  select(window, text, 1);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(element.textContent, '앞중간뒤X');
+  assert.equal(element.querySelector('strong').textContent, '중간');
+  assert.equal(inserted.parentElement.closest('[data-meldrift-soft-break]').dataset.meldriftSoftBreak, 'line');
+  assert.ok(element.querySelector('br[data-meldrift-soft-line]'));
+});
+
+test('a soft break after root text has a real empty line for the caret', () => {
+  const { window, element } = setup('첫 줄');
+  select(window, element.firstChild, element.firstChild.length);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const paragraph = element.querySelector('p');
+  assert.ok(paragraph.querySelector('br[data-meldrift-soft-line]'));
+  assert.equal(paragraph.querySelectorAll('br:not([data-meldrift-soft-line])').length, 1);
+  const selection = window.getSelection();
+  assert.equal(selection.anchorNode.parentElement?.previousSibling?.hasAttribute('data-meldrift-soft-gap'), true);
+  const inserted = insertAtCaret(window, '다음');
+  assert.equal(inserted.parentElement.closest('p'), paragraph);
+  assert.equal(paragraph.textContent, '첫 줄다음');
+});
+
+test('an empty formatted tail does not hide the new line caret placeholder', () => {
+  const { window, element } = setup('<p><strong>굵게</strong></p>');
+  select(window, element.querySelector('strong').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const paragraph = element.querySelector('p');
+  assert.ok(paragraph.querySelector('br[data-meldrift-soft-line]'));
+  assert.equal(paragraph.querySelectorAll('br:not([data-meldrift-soft-line])').length, 1);
+  const inserted = insertAtCaret(window, '일반');
+  assert.equal(inserted.parentElement.closest('strong'), null);
+  assert.equal(paragraph.textContent, '굵게일반');
+});
+
+test('a break leaving a heading marks the new paragraph without changing the heading', () => {
+  const { window, element } = setup('<h1>제목</h1><p>다음</p>');
+  select(window, element.querySelector('h1').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.equal(element.querySelector('h1').textContent, '제목');
+  assert.equal(element.querySelector('h1 + p').getAttribute('data-meldrift-soft-break'), 'block');
+  assert.equal(element.querySelector('h1 + p + p').textContent, '다음');
+});
+
+test('repeated soft breaks retain the spacing of a line created after a heading', () => {
+  const { window, element } = setup('<h1>제목</h1><p>다음</p>');
+  select(window, element.querySelector('h1').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.equal(element.querySelector('h1 + p').getAttribute('data-meldrift-soft-break'), 'block');
+});
