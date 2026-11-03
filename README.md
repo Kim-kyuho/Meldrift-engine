@@ -39,13 +39,33 @@ const editor = createEditor(document.querySelector('#editor')!, {
   onChange: (html) => console.log(html),
 });
 
-editor.getHTML();                 // 현재 편집된 HTML
+editor.getHTML();                 // 현재 편집된 HTML (저장용)
 editor.setMarkdown('## 새 문서'); // Markdown을 편집 가능한 문서로 불러오기
+editor.getMarkdown();             // 현재 편집된 Markdown (저장용)
+editor.setHTML(savedHTML);        // 저장해 둔 HTML을 다시 편집하기
 editor.exec('bold');              // 선택한 텍스트에 서식 적용
 editor.destroy();                 // 이벤트 핸들러 제거
 ```
 
-편집기에서 줄의 시작에 `#`, `>`, `-`, `1.`과 공백을 입력하면 제목, 인용문 또는 목록으로 바뀝니다. 제목의 맨 앞에 `##`처럼 다른 개수의 `#`과 공백을 입력하면 제목 단계가 바뀝니다. 목록 항목에서 `[ ]`와 공백으로 작업 목록을 만들 수 있습니다. 굵게·기울임·취소선·하이라이트·인라인 코드·첨자·링크, 지원되는 이모지와 HTML 텍스트 서식은 닫는 기호를 입력하면 변환됩니다. `[toc]`를 입력하면 목차가 생성되고 제목 수정에 따라 갱신됩니다. 인용문에서 `[!NOTE]` 등 알림 종류를 입력하고 Enter를 누르면 알림 블록이 됩니다. 줄에서 ` ``` ` 또는 `---`을 입력하고 Enter를 누르면 코드 블록이나 구분선이 됩니다. 한글 조합 중에는 변환을 보류합니다. 마지막 글자를 조합하던 중 Enter를 눌러 브라우저가 조합 종료를 알리지 않아도, 다음 입력부터 변환이 다시 동작합니다. Safari(WebKit)는 조합 중인 글자를 지우고 다시 넣을 때 블록의 글자가 모두 지워지면 제목·인용문·목록 항목을 일반 문단으로 바꾸고 `<b>`로 굵기를 남기므로, 빈 블록에서 조합을 시작하면 보이지 않는 보호 문자를 앞에 두었다가 조합이 끝나면 지웁니다. 붙여넣기는 일반 텍스트만 사용합니다.
+### Markdown·HTML로 저장하고 다시 불러오기
+
+Markdown과 HTML 모두로 불러오고 저장할 수 있습니다. 불러오기는 `setMarkdown(markdown)`·`setHTML(html)`(또는 `content`·`html` 옵션), 저장은 `getMarkdown()`·`getHTML()`입니다.
+
+`getMarkdown()`은 각 서식을 입력한 문법 그대로 씁니다. `__굵게__`, `***둘다***`, `<https://…>`처럼 쓴 서식은 그 문법으로 저장되고, `setMarkdown`으로 다시 불러와도 커서를 두면 같은 문법이 회색으로 보입니다. 본문의 `*`, `#`처럼 Markdown 기호로 해석될 글자는 `\*`처럼 이스케이프합니다. Shift+Enter 줄바꿈은 줄 끝의 `\`로, 내용 없는 문단과 문단 끝의 빈 줄은 `<br>`로 씁니다. 참조 링크는 일반 링크로, 각주는 등장 순서의 번호로 저장됩니다.
+
+직접 입력할 수 있는 HTML은 Markdown에 문법이 없는 서식(`<u>`, `<span style>`, `<small>`, `<sup>`, `<sub>`, `<kbd>`, `<ruby>`, `<br>`)뿐입니다. `<strong>`처럼 Markdown 문법이 있는 서식의 태그는 글자로 남습니다.
+
+`getHTML()`의 결과를 저장해 두었다가 `setHTML(html)` 또는 `createEditor(element, { html })`로 다시 불러와 편집할 수 있습니다. 불러온 서식에 커서를 두면 `<strong>` 대신 `**`처럼 Markdown 기호가 표시됩니다. Markdown에 대응 문법이 없는 `<u>`, `<span style>`, `<kbd>` 등은 HTML 태그로 표시됩니다. `content` 옵션은 Markdown이며, `html`을 함께 주면 `html`을 사용합니다.
+
+불러오는 HTML은 편집기가 만드는 요소와 속성만 남깁니다. 모르는 태그는 글자만 남기고, `<script>`·`<style>`·`<img>`·`<iframe>` 등은 내용째 지우며, 이벤트 속성과 `javascript:` 링크도 지웁니다. 다른 편집기에서 저장한 HTML도 불러올 수 있도록 다음처럼 맞춥니다.
+
+- Tiptap 형식: `<li><p>글</p></li>`는 `<li>글</li>`로, 한 항목 안의 여러 문단은 줄바꿈으로 바꿉니다. 링크의 `target`·`rel`과 형광펜의 색 속성은 지웁니다. 형광펜 색은 CSS 변수 `--meldrift-highlight`로 지정합니다.
+- `<b>`·`<i>`·`<s>`·`<strike>`는 `<strong>`·`<em>`·`<del>`로, `<div>`는 문단으로, 블록 밖의 글자는 문단으로 감쌉니다. 빈 문단은 커서를 둘 수 있는 빈 줄이 됩니다.
+- 코드 블록은 구문 강조용 태그를 지우고 글자와 `language-*` 클래스만 남깁니다.
+
+`getHTML()`은 편집용 표시(서식 기호, Shift+Enter 줄의 보조 요소, `contenteditable` 속성)를 뺀 HTML을 반환하며, Shift+Enter 줄은 일반 `<br>`로 저장됩니다.
+
+편집기에서 줄의 시작에 `#`, `>`, `-`, `1.`과 공백을 입력하면 제목, 인용문 또는 목록으로 바뀝니다. 제목의 맨 앞에 `##`처럼 다른 개수의 `#`과 공백을 입력하면 제목 단계가 바뀝니다. 목록 항목에서 `[ ]`와 공백으로 작업 목록을 만들 수 있습니다. 굵게·기울임·취소선·하이라이트·인라인 코드·첨자·링크, 지원되는 이모지와 HTML 텍스트 서식은 닫는 기호를 입력하면 변환됩니다. `[toc]`를 입력하면 목차가 생성되고 제목 수정에 따라 갱신됩니다. 인용문에서 `[!NOTE]` 등 알림 종류를 입력하고 Enter를 누르면 알림 블록이 됩니다. 줄에서 ` ``` ` 또는 `---`을 입력하고 Enter를 누르면 코드 블록이나 구분선이 됩니다. 한글 조합 중에는 변환을 보류합니다. 마지막 글자를 조합하던 중 Enter를 눌러 브라우저가 조합 종료를 알리지 않아도, 다음 입력부터 변환이 다시 동작합니다. Safari(WebKit)는 조합 중인 글자를 지우고 다시 넣을 때 블록의 글자가 모두 지워지면 제목·인용문·목록 항목을 일반 문단으로 바꾸고 `<b>`로 굵기를 남기므로, 빈 블록에서 조합을 시작하면 보이지 않는 보호 문자를 앞에 두었다가 조합이 끝나면 지웁니다. 붙여넣기는 편집기가 표시하는 서식(문단, 제목, 목록, 굵게, 링크 등)이 든 HTML이면 `setHTML`과 같은 정리를 거쳐 서식으로 넣고, 그 밖에는 일반 텍스트로 넣습니다. `getHTML()` 결과처럼 HTML 소스를 글자로 복사한 경우도 서식으로 넣습니다. 코드 블록 안과, 색깔 `<span>`만 있는 다른 편집기의 코드 복사는 일반 텍스트로 넣습니다.
 
 글자 서식 안에서 `Esc`를 누르면 현재 위치부터 일반 글자를 입력할 수 있습니다. 커서 뒤에 있던 글자의 서식은 유지하며, 제목과 같은 문단 서식은 바뀌지 않습니다.
 
@@ -55,7 +75,7 @@ editor.destroy();                 // 이벤트 핸들러 제거
 
 코드 블록 안에 커서가 있으면 블록 오른쪽 아래에 언어 입력칸이 나타납니다. 입력하면 언어 목록을 걸러 보여주며, 화살표와 Enter 또는 클릭으로 고르고 `Esc`로 취소합니다. 목록에 없는 이름도 그대로 쓸 수 있고, 비우면 언어를 지웁니다. 고른 언어는 `<code class="language-이름">`으로 저장되어 Markdown의 ` ```이름 `과 같습니다. 입력칸은 편집 영역 밖(`document.body`)에 떠 있으므로 내보낸 HTML에 포함되지 않으며, 모양은 기본 스타일에 있으며, 바꾸려면 `[data-meldrift-code-language]`와 `[data-meldrift-code-language-list]`에 CSS를 지정합니다. 제안 목록은 `createEditor(element, { codeLanguages: [...] })`로 바꿀 수 있고, 기본 목록은 `codeLanguages`로 가져올 수 있습니다. 구문 강조는 하지 않습니다.
 
-이 편집기는 초기 버전입니다. 모든 Markdown 문법을 입력 즉시 변환하지 않으며, 복잡한 중첩 편집과 실행 취소의 브라우저별 동작은 아직 추가 검증이 필요합니다. HTML → Markdown 변환과 Tiptap의 모든 편집 기능은 포함하지 않습니다.
+이 편집기는 초기 버전입니다. 모든 Markdown 문법을 입력 즉시 변환하지 않으며, 복잡한 중첩 편집과 실행 취소의 브라우저별 동작은 아직 추가 검증이 필요합니다. Tiptap의 모든 편집 기능은 포함하지 않습니다.
 
 ## 컴파일러
 
@@ -84,7 +104,7 @@ npm run playground
 
 터미널에 표시되는 `http://127.0.0.1:4173`에서 문서를 직접 편집하고 입력 중 서식 변환을 시험할 수 있습니다. 이 명령은 시작할 때 엔진을 빌드합니다. 엔진 소스 수정 후에는 명령을 다시 실행해 주세요. 다른 포트를 사용하려면 `PORT=포트번호 npm run playground`를 실행하세요.
 
-테스트 페이지의 문서 영역은 Typora의 GitHub 테마와 Typora 기본 스타일을 따릅니다. 본문 줄 높이는 `1.6`이고, Enter로 나눈 문단 사이에는 `0.8em` 여백이 있으며, Shift+Enter로 바꾼 줄에는 추가 여백이 없습니다. 영문 글꼴인 Open Sans는 `playground/github/`에 포함되어 있습니다. 편집기는 Shift+Enter 줄에 `data-meldrift-soft-break`, `data-meldrift-soft-gap`, `data-meldrift-soft-caret` 속성을 표시합니다. 기본 스타일은 `[data-meldrift-soft-gap]`을 숨겨 Shift+Enter 줄에 추가 여백이 없게 합니다.
+테스트 페이지의 문서 영역은 Typora의 GitHub 테마와 Typora 기본 스타일을 따릅니다. 본문 줄 높이는 `1.6`이고, Enter로 나눈 문단 사이에는 `0.8em` 여백이 있으며, Shift+Enter로 바꾼 줄에는 추가 여백이 없습니다. 영문 글꼴인 Open Sans는 `playground/github/`에 포함되어 있습니다. 편집 중에는 Shift+Enter 줄에 `data-meldrift-soft-break`, `data-meldrift-soft-gap`, `data-meldrift-soft-caret` 속성을 표시하며, `getHTML()` 결과에서는 일반 `<br>`로 바뀝니다. 기본 스타일은 `[data-meldrift-soft-gap]`을 숨겨 Shift+Enter 줄에 추가 여백이 없게 합니다.
 
 ## 컴파일러 지원 범위
 

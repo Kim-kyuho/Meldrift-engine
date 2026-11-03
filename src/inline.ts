@@ -11,7 +11,7 @@ function unescapeMarkdown(value: string): string {
 }
 
 /** Only navigation and image URLs with known safe schemes are emitted. */
-function safeUrl(value: string): boolean {
+export function safeUrl(value: string): boolean {
   if (/[\u0000-\u0020\u007f-\u009f]/.test(value) || value.includes("\\")) return false;
   const scheme = /^([a-z][a-z\d+.-]*):/i.exec(value);
   return !scheme || /^(https?|mailto|tel)$/i.test(scheme[1]);
@@ -22,7 +22,15 @@ export type InlineOptions = {
   /** Known footnote labels map to 0 until referenced, then to their display number. */
   footnotes?: Map<string, number>;
   footnoteCounts?: Map<string, number>;
+  /** Record on each format the syntax it was written with, so the editor can show and keep it. */
+  annotate?: boolean;
 };
+
+function sourceAttributes(options: InlineOptions, open: string, close: string): string {
+  return options.annotate
+    ? ` data-meldrift-source-open="${escapeHtml(open)}" data-meldrift-source-close="${escapeHtml(close)}"`
+    : '';
+}
 
 export function normalizeReference(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -40,7 +48,8 @@ const emojis: Record<string, string> = {
   white_check_mark: '✅', x: '❌', warning: '⚠️', bulb: '💡', coffee: '☕',
 };
 
-function safeStyle(value: string): string | null {
+/** Allowed inline styles (colour, background and font size), normalized; null when any part is not allowed. */
+export function safeStyle(value: string): string | null {
   const output: string[] = [];
   for (const item of value.split(';')) {
     if (!item.trim()) continue;
@@ -169,7 +178,7 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
       if (j < input.length) {
         let code = input.slice(i + n, j).replace(/\n/g, " ");
         if (/^ .* $/.test(code) && /[^ ]/.test(code)) code = code.slice(1, -1);
-        output += `<code>${escapeHtml(code)}</code>`; i = j + n; continue;
+        output += `<code${sourceAttributes(options, '`'.repeat(n), '`'.repeat(n))}>${escapeHtml(code)}</code>`; i = j + n; continue;
       }
       output += "`".repeat(n); i += n; continue;
     }
@@ -179,11 +188,12 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
       if (auto && allowLinks && safeUrl(auto[1])) {
         const address = auto[1];
         const label = address.replace(/^mailto:/i, '');
-        output += `<a href="${escapeHtml(address)}">${escapeHtml(label)}</a>`;
+        output += `<a href="${escapeHtml(address)}"${sourceAttributes(options, '<', '>')}>${escapeHtml(label)}</a>`;
         i += auto[0].length; continue;
       }
       const br = /^<br\s*\/?>/i.exec(rest);
       if (br) { output += '<br>'; i += br[0].length; continue; }
+      // HTML only for formats that Markdown has no syntax for.
       const opening = /^<(u|small|sup|sub|kbd|ruby|rt)\s*>/i.exec(rest);
       const span = /^<span\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')\s*>/i.exec(rest);
       const tag = opening?.[1].toLowerCase() || (span ? 'span' : '');
@@ -192,7 +202,7 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
         const style = span ? safeStyle(span[1] ?? span[2]) : null;
         const close = htmlClosing(input, tag, i + source.length);
         if (close && (!span || style !== null)) {
-          const attrs = style === null ? '' : ` style="${escapeHtml(style)}"`;
+          const attrs = (style === null ? '' : ` style="${escapeHtml(style)}"`) + sourceAttributes(options, source, input.slice(close.index, close.end));
           output += `<${tag}${attrs}>${render(input.slice(i + source.length, close.index), depth + 1, allowLinks, options)}</${tag}>`;
           i = close.end; continue;
         }
@@ -237,7 +247,7 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
         if (destination && safeUrl(destination.url)) {
           const label = input.slice(open + 1, close);
           const title = destination.title === undefined ? "" : ` title="${escapeHtml(destination.title)}"`;
-          output += `<a href="${escapeHtml(destination.url)}"${title}>${render(label, depth + 1, false, options)}</a>`;
+          output += `<a href="${escapeHtml(destination.url)}"${title}${sourceAttributes(options, '[', input.slice(close, destination.end + 1))}>${render(label, depth + 1, false, options)}</a>`;
           i = destination.end + 1; continue;
         }
       }
@@ -271,7 +281,10 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
         if ((marker === '~' || marker === '^') && /\s/.test(content)) { output += escapeHtml(ch); i++; continue; }
         const body = render(content, depth + 1, allowLinks, options);
         const tag = marker === "~~" ? "del" : marker === "==" ? "mark" : marker === '~' ? 'sub' : marker === '^' ? 'sup' : marker.length === 2 ? "strong" : "em";
-        output += marker.length === 3 ? `<em><strong>${body}</strong></em>` : `<${tag}>${body}</${tag}>`;
+        const attrs = sourceAttributes(options, marker, marker);
+        // The editor shows *** as one format: strong with its em hidden.
+        if (marker.length === 3) output += options.annotate ? `<strong${attrs}><em data-meldrift-syntax-suppressed="">${body}</em></strong>` : `<em><strong>${body}</strong></em>`;
+        else output += `<${tag}${attrs}>${body}</${tag}>`;
         i = end + marker.length; continue;
       }
     }

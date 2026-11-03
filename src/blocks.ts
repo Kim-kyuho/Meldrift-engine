@@ -170,7 +170,7 @@ function renderLines(lines: string[], ctx: Context): string {
 }
 
 /** Render normalized Markdown blocks using the inline renderer for text content. */
-export function renderBlocks(input: string): string {
+export function renderBlocks(input: string, options: { annotate?: boolean } = {}): string {
   const normalized = input.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   if (normalized.endsWith('\n')) lines.pop();
@@ -215,7 +215,7 @@ export function renderBlocks(input: string): string {
 
   const footnotes = new Map(Array.from(footnoteText.keys(), key => [key, 0]));
   const footnoteCounts = new Map<string, number>();
-  const ctx: Context = { inline: { references, footnotes, footnoteCounts }, headings: [], slugs: new Map(), usedSlugs: new Set() };
+  const ctx: Context = { inline: { references, footnotes, footnoteCounts, annotate: options.annotate }, headings: [], slugs: new Map(), usedSlugs: new Set() };
   let result = renderLines(body, ctx);
   const renderedNotes = new Map<string, string>();
   // Rendering a definition can itself reference another footnote. Render each

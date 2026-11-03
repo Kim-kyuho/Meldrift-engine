@@ -109,12 +109,8 @@
 /* Shift+Enter is a line break inside the paragraph, without extra space. */
 .meldrift-markdown [data-meldrift-soft-gap] { display: none; }
 
-/* Source delimiters of the active inline format. */
-.meldrift-markdown [data-meldrift-delimiter] { color: var(--meldrift-syntax-color); }
-.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(strong, b)), .meldrift-markdown :is(strong, b) + [data-meldrift-delimiter] { font-weight: bold; }
-.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(em, i)), .meldrift-markdown :is(em, i) + [data-meldrift-delimiter] { font-style: italic; }
-.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(del, s)), .meldrift-markdown :is(del, s) + [data-meldrift-delimiter] { text-decoration: line-through; }
-.meldrift-markdown [data-meldrift-delimiter]:has(+ mark), .meldrift-markdown mark + [data-meldrift-delimiter] { background: var(--meldrift-highlight); color: rgba(0, 0, 0, .3); }
+/* Source delimiters of the active inline format; only the text between them is formatted. */
+.meldrift-markdown [data-meldrift-delimiter] { color: var(--meldrift-syntax-color); font-weight: normal; font-style: normal; text-decoration: none; background: none; }
 
 /* Code block language input, placed in document.body below the code block. */
 [data-meldrift-code-language] { padding: 0 20px; border-top: 1px solid #eef2f2; border-radius: 2px; background: var(--meldrift-popover-background); box-shadow: 0 1px 1px 0 rgba(0, 28, 36, .3); color: var(--meldrift-text-color); font: 12.8px/1 var(--meldrift-font-family); }

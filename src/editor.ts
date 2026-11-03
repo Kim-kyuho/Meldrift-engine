@@ -1,9 +1,14 @@
-import { compileMarkdown } from './index.js';
+import { renderBlocks } from './blocks.js';
 import { renderInline } from './inline.js';
 import { codeLanguages, createCodeLanguagePicker } from './code-language.js';
+import { importHTML } from './html.js';
+import { formatSyntax, serializeMarkdown } from './markdown.js';
 
 export interface EditorOptions {
+  /** Initial Markdown. */
   content?: string;
+  /** Initial HTML, such as a previous getHTML() result. Used instead of `content` when given. */
+  html?: string;
   onChange?: (html: string) => void;
   /** Languages suggested below a code block. Any other name can still be typed. */
   codeLanguages?: readonly string[];
@@ -12,6 +17,10 @@ export interface EditorOptions {
 export interface Editor {
   getHTML(): string;
   setMarkdown(markdown: string): void;
+  /** The document as Markdown, keeping the syntax each format was written with. */
+  getMarkdown(): string;
+  /** Load stored HTML for editing; formats show Markdown syntax at the caret. */
+  setHTML(html: string): void;
   exec(command: string, value?: string): boolean;
   destroy(): void;
 }
@@ -118,11 +127,22 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     });
     clearInlineSyntaxAttributes(root);
   }
+  // Shift+Enter lines are plain <br> line breaks once saved.
+  function stripLineEditingMarkup(root: ParentNode) {
+    root.querySelectorAll('[data-meldrift-soft-gap]').forEach(node => node.remove());
+    root.querySelectorAll('[data-meldrift-soft-caret]').forEach(node => node.replaceWith(...Array.from(node.childNodes)));
+    root.querySelectorAll('[data-meldrift-soft-line], [data-meldrift-soft-break], [contenteditable]').forEach(node => {
+      node.removeAttribute('data-meldrift-soft-line');
+      node.removeAttribute('data-meldrift-soft-break');
+      node.removeAttribute('contenteditable');
+    });
+  }
   function outputHTML(): string {
-    if (!element.querySelector('[data-meldrift-escape-caret], [data-meldrift-delimiter], [data-meldrift-source-open], [data-meldrift-syntax-suppressed], [data-meldrift-syntax-before], [data-meldrift-syntax-after]')) return element.innerHTML;
+    if (!element.querySelector('[data-meldrift-escape-caret], [data-meldrift-delimiter], [data-meldrift-source-open], [data-meldrift-syntax-suppressed], [data-meldrift-syntax-before], [data-meldrift-syntax-after], [data-meldrift-soft-gap], [data-meldrift-soft-caret], [data-meldrift-soft-line], [data-meldrift-soft-break], [contenteditable]')) return element.innerHTML;
     const copy = element.cloneNode(true) as HTMLElement;
     clearEscapeCaretMarkers(copy, true);
     stripInlineEditingMarkup(copy);
+    stripLineEditingMarkup(copy);
     return copy.innerHTML;
   }
   const notify = () => {
@@ -139,7 +159,23 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     });
   }
   function setMarkdown(markdown: string) {
-    element.innerHTML = compileMarkdown(markdown) || '<p><br></p>';
+    // Annotated so that each format shows and keeps the syntax it was written with.
+    element.innerHTML = renderBlocks(markdown.replace(/\0/g, '\uFFFD'), { annotate: true }) || '<p><br></p>';
+    enableTasks();
+    undoStack = [];
+    redoStack = [];
+    notify();
+  }
+  function getMarkdown(): string {
+    const copy = element.cloneNode(true) as HTMLElement;
+    clearEscapeCaretMarkers(copy, true);
+    copy.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
+    stripLineEditingMarkup(copy);
+    return serializeMarkdown(copy);
+  }
+  function setHTML(html: string) {
+    element.replaceChildren(importHTML(html, doc));
+    if (!element.firstChild) element.innerHTML = '<p><br></p>';
     enableTasks();
     undoStack = [];
     redoStack = [];
@@ -1353,40 +1389,9 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
 
   function inlineSyntax(node: HTMLElement): [string, string] | null {
     if (node.closest(UNREVEALED_SYNTAX) || node.hasAttribute('data-meldrift-syntax-suppressed')) return null;
-    const sourceOpen = node.getAttribute('data-meldrift-source-open');
-    const sourceClose = node.getAttribute('data-meldrift-source-close');
-    if (sourceOpen !== null && sourceClose !== null) return [sourceOpen, sourceClose];
-    switch (node.tagName) {
-      case 'STRONG': case 'B': return ['**', '**'];
-      case 'EM': case 'I': return ['*', '*'];
-      case 'S': case 'STRIKE': case 'DEL': return ['~~', '~~'];
-      case 'MARK': return ['==', '=='];
-      case 'CODE': {
-        const runs = (node.textContent || '').match(/`+/g) || [];
-        let longest = 0;
-        for (const run of runs) longest = Math.max(longest, run.length);
-        const delimiter = '`'.repeat(longest + 1);
-        return [delimiter, delimiter];
-      }
-      case 'A': {
-        const href = node.getAttribute('href');
-        if (href === null) return null;
-        const title = node.getAttribute('title');
-        return ['[', `](${href}${title === null ? '' : ` "${title.replace(/"/g, '\\"')}"`})`];
-      }
-      case 'SUB': return ['~', '~'];
-      case 'SUP': return ['^', '^'];
-      case 'SPAN': {
-        const style = node.getAttribute('style');
-        return style === null ? null : [`<span style="${style}">`, '</span>'];
-      }
-      case 'U': case 'SMALL': case 'KBD': case 'RUBY': case 'RT': case 'FONT': {
-        const name = node.tagName.toLowerCase();
-        return [`<${name}>`, `</${name}>`];
-      }
-      default: return null;
-    }
+    return formatSyntax(node);
   }
+
 
   function enclosingInlineFormatting(range: Range): HTMLElement | null {
     const block = editableBlock(range);
@@ -1718,9 +1723,69 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       }
     }
   }
+  // Pasted HTML is formatted content only when it has a format the editor
+  // shows; colored code from other editors (spans and divs) stays text.
+  const PASTED_FORMATS = 'p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, hr, strong, b, em, i, del, s, strike, mark, code, a, u, sup, sub, kbd';
+  function pastedHTML(data: DataTransfer | null): string | null {
+    const text = data?.getData('text/plain') || '';
+    // An HTML source, such as a saved getHTML() result, is formatted content too.
+    const source = /^\s*<[a-z][^>]*>[\s\S]*>\s*$/i.test(text) ? text : '';
+    for (const [html, formats] of [[source, `${PASTED_FORMATS}, span[style]`], [data?.getData('text/html') || '', PASTED_FORMATS]]) {
+      if (!html) continue;
+      const template = doc.createElement('template');
+      template.innerHTML = html;
+      if (template.content.querySelector(formats)) return html;
+    }
+    return null;
+  }
+
+  /** Insert cleaned HTML at the selection; pasted blocks split the current block. */
+  function insertHTML(html: string): boolean {
+    removeVisibleDelimiters();
+    const range = selectionRange(true);
+    const fragment = importHTML(html, doc);
+    if (!range || (!fragment.textContent && !fragment.querySelector('hr, input'))) return false;
+    remember();
+    range.deleteContents();
+    const nodes = Array.from(fragment.childNodes);
+    let last: Node;
+    if (nodes.length === 1 && nodes[0].nodeName === 'P' && !(nodes[0] as Element).className) {
+      const content = Array.from(nodes[0].childNodes);
+      const inline = doc.createDocumentFragment();
+      inline.append(...content);
+      range.insertNode(inline);
+      last = content[content.length - 1];
+    } else {
+      let top: Node = range.startContainer;
+      while (top !== element && top.parentNode !== element) top = top.parentNode!;
+      if (top === element) {
+        element.insertBefore(fragment, element.childNodes[range.startOffset] || null);
+      } else {
+        const tailRange = range.cloneRange();
+        tailRange.setEnd(top, top.childNodes.length);
+        const tail = top.cloneNode(false) as HTMLElement;
+        tail.append(tailRange.extractContents());
+        (top as Element).after(fragment);
+        if (tail.textContent || tail.querySelector('img, input, hr')) nodes[nodes.length - 1].after(tail);
+        if (!top.textContent && !(top as Element).querySelector('img, input, hr')) (top as Element).remove();
+      }
+      last = nodes[nodes.length - 1];
+    }
+    while (last.nodeType === 1 && last.lastChild && last.nodeName !== 'BR') last = last.lastChild;
+    if (last.nodeType === 3) placeCaret(last, (last.nodeValue || '').length);
+    else placeCaret(last.parentNode!, Array.prototype.indexOf.call(last.parentNode!.childNodes, last) + 1);
+    enableTasks();
+    notify();
+    return true;
+  }
+
   function onPaste(event: ClipboardEvent) {
     event.preventDefault();
     const text = event.clipboardData?.getData('text/plain') || '';
+    const range = selectionRange(true);
+    const inCode = !!range && !!(range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement)?.closest('pre');
+    const html = inCode ? null : pastedHTML(event.clipboardData);
+    if (html && insertHTML(html)) return;
     if (!text) return;
     if (handleDelimiterInput('insertFromPaste', text)) return;
     remember();
@@ -1753,11 +1818,14 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   doc.addEventListener('selectionchange', onSelectionChange);
   doc.addEventListener('scroll', onViewportChange, true);
   doc.defaultView?.addEventListener('resize', onViewportChange);
-  setMarkdown(options.content || '');
+  if (options.html !== undefined) setHTML(options.html);
+  else setMarkdown(options.content || '');
 
   return {
     getHTML: outputHTML,
     setMarkdown,
+    getMarkdown,
+    setHTML,
     exec,
     destroy() {
       if (destroyed) return;

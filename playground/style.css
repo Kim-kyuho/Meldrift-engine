@@ -61,12 +61,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid #769080; outlin
 .editor-content :is(p, blockquote, ul, ol, dl), .editor-content > div { margin: .8em 0; }
 /* Shift+Enter is a line break inside the paragraph, without extra space. */
 .editor-content [data-meldrift-soft-gap] { display: none; }
-/* Source delimiters of the active inline format (Typora's .md-meta). */
-.editor-content [data-meldrift-delimiter] { color: var(--md-char-color); }
-.editor-content [data-meldrift-delimiter]:has(+ :is(strong, b)), .editor-content :is(strong, b) + [data-meldrift-delimiter] { font-weight: bold; }
-.editor-content [data-meldrift-delimiter]:has(+ :is(em, i)), .editor-content :is(em, i) + [data-meldrift-delimiter] { font-style: italic; }
-.editor-content [data-meldrift-delimiter]:has(+ :is(del, s)), .editor-content :is(del, s) + [data-meldrift-delimiter] { text-decoration: line-through; }
-.editor-content [data-meldrift-delimiter]:has(+ mark), .editor-content mark + [data-meldrift-delimiter] { background: #ff0; color: rgba(0, 0, 0, .3); }
+/* Source delimiters of the active inline format; only the text between them is formatted. */
+.editor-content [data-meldrift-delimiter] { color: var(--md-char-color); font-weight: normal; font-style: normal; text-decoration: none; background: none; }
 .editor-content :is(ul, ol) { padding-left: 30px; }
 .editor-content :is(ul, ol):first-child { margin-top: 0; }
 .editor-content > :is(ul, ol):first-child { margin-top: 30px; }

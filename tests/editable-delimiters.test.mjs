@@ -430,7 +430,7 @@ test('composing in an empty heading starts after a guard that keeps the heading'
   const heading = element.querySelector('h2');
   element.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }));
   const [node, offset] = caret(window);
-  assert.equal(node.data, '​');
+  assert.equal(node.data, '\u200b');
   assert.equal(offset, 1);
   assert.equal(heading.querySelector('br'), null);
   assert.equal(editor.getHTML(), '<h2></h2>');
