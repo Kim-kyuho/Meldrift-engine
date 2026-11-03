@@ -1,0 +1,127 @@
+/*
+ * Default styles for @meldrift/markdown-engine.
+ *
+ * Add the `meldrift-markdown` class to the editor element and to any element
+ * that shows compiled HTML. The document look follows Typora's GitHub theme.
+ * Override the custom properties on :root or on a `.meldrift-markdown`
+ * element; the code language input sits in document.body, so set the ones it
+ * uses on :root.
+ */
+
+:where(:root) {
+  --meldrift-text-color: #333;
+  --meldrift-muted-color: #777;
+  --meldrift-font-family: "Open Sans", "Clear Sans", "Helvetica Neue", Helvetica, Arial, "Segoe UI Emoji", "SF Pro", sans-serif;
+  --meldrift-monospace: "Lucida Console", Consolas, "Courier", monospace;
+  --meldrift-line-height: 1.6;
+  --meldrift-link-color: #4183c4;
+  --meldrift-syntax-color: #c7c5c5;
+  --meldrift-rule-color: #eee;
+  --meldrift-code-border: #e7eaed;
+  --meldrift-code-background: #f3f4f4;
+  --meldrift-block-code-background: #f8f8f8;
+  --meldrift-quote-border: #dfe2e5;
+  --meldrift-highlight: #ff0;
+  --meldrift-selection: #b5d6fc;
+  --meldrift-language-color: #b4654d;
+  --meldrift-popover-background: #fff;
+  --meldrift-popover-hover: #f6f8fa;
+}
+
+/* Document */
+
+.meldrift-markdown {
+  color: var(--meldrift-text-color);
+  font-family: var(--meldrift-font-family);
+  line-height: var(--meldrift-line-height);
+  word-wrap: break-word;
+}
+.meldrift-markdown ::selection { background: var(--meldrift-selection); }
+.meldrift-markdown > :first-child { margin-top: 0; }
+.meldrift-markdown > :last-child { margin-bottom: 0; }
+.meldrift-markdown a { color: var(--meldrift-link-color); }
+
+.meldrift-markdown :is(h1, h2, h3, h4, h5, h6) { position: relative; margin: 1rem 0; font-weight: bold; line-height: 1.4; }
+.meldrift-markdown :is(h1, h2, h3, h4, h5, h6) code { font-size: inherit; }
+.meldrift-markdown h1 { font-size: 2.25em; line-height: 1.2; border-bottom: 1px solid var(--meldrift-rule-color); }
+.meldrift-markdown h2 { font-size: 1.75em; line-height: 1.225; border-bottom: 1px solid var(--meldrift-rule-color); }
+.meldrift-markdown h3 { font-size: 1.5em; line-height: 1.43; }
+.meldrift-markdown h4 { font-size: 1.25em; }
+.meldrift-markdown h5 { font-size: 1em; }
+.meldrift-markdown h6 { font-size: 1em; color: var(--meldrift-muted-color); }
+
+/* Enter starts a new paragraph, separated by the paragraph margin. */
+.meldrift-markdown :is(p, blockquote, ul, ol, dl), .meldrift-markdown > div { margin: .8em 0; }
+
+.meldrift-markdown :is(ul, ol) { padding-left: 30px; }
+.meldrift-markdown :is(ul, ol):first-child { margin-top: 0; }
+.meldrift-markdown :is(ul, ol):last-child { margin-bottom: 0; }
+.meldrift-markdown li { position: relative; margin: 0; }
+.meldrift-markdown li > :is(ol, ul) { margin: 0; }
+.meldrift-markdown li p { margin: .5rem 0; }
+.meldrift-markdown li > :first-child { margin-top: 0; }
+.meldrift-markdown li:has(> input[type="checkbox"]:first-child) { list-style-type: none; }
+.meldrift-markdown li > input[type="checkbox"]:first-child { position: absolute; top: 0; left: 0; margin: calc(1em - 10px) 0 0 -1.3em; cursor: pointer; }
+
+.meldrift-markdown blockquote { padding: 0 15px; border-left: 4px solid var(--meldrift-quote-border); color: var(--meldrift-muted-color); }
+.meldrift-markdown blockquote blockquote { padding-right: 0; }
+.meldrift-markdown :is(blockquote, .callout) > :first-child { margin-top: 0; }
+.meldrift-markdown :is(blockquote, .callout) > :last-child { margin-bottom: 0; }
+
+.meldrift-markdown hr { height: 2px; padding: 0; margin: 16px 0; background-color: #e7e7e7; border: 0 none; overflow: hidden; box-sizing: content-box; }
+
+.meldrift-markdown code { padding: 0 2px; border: 1px solid var(--meldrift-code-border); border-radius: 3px; background-color: var(--meldrift-code-background); font-family: var(--meldrift-monospace); font-size: .9em; }
+.meldrift-markdown pre { position: relative; margin: 15px 0; padding: 12px 12px 10px; border: 1px solid var(--meldrift-code-border); border-radius: 3px; background-color: var(--meldrift-block-code-background); font-family: var(--meldrift-monospace); font-size: .9em; white-space: pre-wrap; }
+.meldrift-markdown pre code { padding: 0; border: 0; background: transparent; font-size: inherit; }
+
+.meldrift-markdown mark { background: var(--meldrift-highlight); color: #000; }
+.meldrift-markdown kbd { margin: 0 .1em; padding: .1em .6em; font-size: .8em; color: #242729; background: #fff; border: 1px solid #adb3b9; border-radius: 3px; box-shadow: 0 1px 0 rgba(12, 13, 14, .2), 0 0 0 2px #fff inset; white-space: nowrap; vertical-align: middle; }
+
+.meldrift-markdown sup[id^="fnref-"] { padding: 2px 4px; background-color: rgba(238, 238, 238, .7); color: #555; border-radius: 4px; }
+.meldrift-markdown sup[id^="fnref-"] a { color: inherit; text-decoration: inherit; }
+.meldrift-markdown .footnotes { margin-top: 2em; padding-top: .7em; border-top: 1px solid var(--meldrift-rule-color); font-size: .9em; }
+
+.meldrift-markdown .table-of-contents { margin-top: 20px; padding-bottom: 20px; font-size: .9em; }
+.meldrift-markdown .table-of-contents ul { margin: 0; padding-left: 0; list-style: none; }
+.meldrift-markdown .table-of-contents a { color: var(--meldrift-link-color); text-decoration: none; }
+.meldrift-markdown .table-of-contents a:hover { text-decoration: underline; }
+.meldrift-markdown .table-of-contents .toc-level-1 a { font-weight: 700; }
+.meldrift-markdown .table-of-contents .toc-level-2 { padding-left: 2em; }
+.meldrift-markdown .table-of-contents .toc-level-3 { padding-left: 4em; }
+.meldrift-markdown .table-of-contents .toc-level-4 { padding-left: 5em; }
+.meldrift-markdown .table-of-contents .toc-level-5 { padding-left: 6.5em; }
+.meldrift-markdown .table-of-contents .toc-level-6 { padding-left: 8em; }
+
+/* Callouts: GitHub-style alerts. */
+.meldrift-markdown .callout { margin: .8em 0 16px; padding: 0 1em; border-left: .25em solid #0969da; }
+.meldrift-markdown .callout-title { font-size: .9em; font-weight: 700; color: #0969da; }
+.meldrift-markdown .callout-tip { border-left-color: #1f883d; }
+.meldrift-markdown .callout-tip .callout-title { color: #1f883d; }
+.meldrift-markdown .callout-important { border-left-color: #8250df; }
+.meldrift-markdown .callout-important .callout-title { color: #8250df; }
+.meldrift-markdown .callout-warning { border-left-color: #9a6700; }
+.meldrift-markdown .callout-warning .callout-title { color: #9a6700; }
+.meldrift-markdown .callout-caution { border-left-color: #cf222e; }
+.meldrift-markdown .callout-caution .callout-title { color: #cf222e; }
+
+/* Editing */
+
+/* Shift+Enter is a line break inside the paragraph, without extra space. */
+.meldrift-markdown [data-meldrift-soft-gap] { display: none; }
+
+/* Source delimiters of the active inline format. */
+.meldrift-markdown [data-meldrift-delimiter] { color: var(--meldrift-syntax-color); }
+.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(strong, b)), .meldrift-markdown :is(strong, b) + [data-meldrift-delimiter] { font-weight: bold; }
+.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(em, i)), .meldrift-markdown :is(em, i) + [data-meldrift-delimiter] { font-style: italic; }
+.meldrift-markdown [data-meldrift-delimiter]:has(+ :is(del, s)), .meldrift-markdown :is(del, s) + [data-meldrift-delimiter] { text-decoration: line-through; }
+.meldrift-markdown [data-meldrift-delimiter]:has(+ mark), .meldrift-markdown mark + [data-meldrift-delimiter] { background: var(--meldrift-highlight); color: rgba(0, 0, 0, .3); }
+
+/* Code block language input, placed in document.body below the code block. */
+[data-meldrift-code-language] { padding: 0 20px; border-top: 1px solid #eef2f2; border-radius: 2px; background: var(--meldrift-popover-background); box-shadow: 0 1px 1px 0 rgba(0, 28, 36, .3); color: var(--meldrift-text-color); font: 12.8px/1 var(--meldrift-font-family); }
+[data-meldrift-code-language][hidden], [data-meldrift-code-language-list][hidden] { display: none; }
+[data-meldrift-code-language] input { display: inline-block; min-width: 140px; margin: 2px 0; padding: 0 4px; border: 0; border-radius: 3px; background: transparent; color: var(--meldrift-language-color); font: inherit; line-height: 1.5; text-align: center; outline: 0; }
+[data-meldrift-code-language] input::placeholder { color: #aaa; }
+[data-meldrift-code-language-list] { position: absolute; top: 100%; right: 0; min-width: 160px; max-height: 240px; overflow-y: auto; margin: 4px 0 0; padding: 6px 0; border-radius: 6px; background: var(--meldrift-popover-background); box-shadow: rgba(15, 15, 15, .03) 0 0 0 1px, rgba(15, 15, 15, .04) 0 3px 6px, rgba(15, 15, 15, .05) 0 9px 24px; font-size: 14.4px; line-height: 2; list-style: none; text-align: left; }
+[data-meldrift-code-language][data-placement="top"] [data-meldrift-code-language-list] { top: auto; bottom: 100%; margin: 0 0 4px; }
+[data-meldrift-code-language-list] li { padding: 0 12px; cursor: pointer; user-select: none; }
+[data-meldrift-code-language-list] li:hover, [data-meldrift-code-language-list] li[aria-selected="true"] { background-color: var(--meldrift-popover-hover); }
