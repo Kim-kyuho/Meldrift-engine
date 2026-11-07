@@ -3,16 +3,17 @@ import { readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Serves the tab page and each package's playground, build and styles.
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
-const port = Number(process.env.PORT || 4173);
+const port = Number(process.env.PORT || 4170);
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2' };
+const packageFile = /^\/packages\/(?:markdown-engine|table-engine)\/(?:dist\/|playground\/|style\.css$)/;
 
 createServer(async (request, response) => {
   try {
     const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     const relative = path === '/' ? 'playground/index.html'
-      : path.startsWith('/dist/') ? path.slice(1)
-      : path.startsWith('/playground/') ? path.slice(1) : '';
+      : packageFile.test(path) ? `${path.slice(1)}${path.endsWith('/') ? 'index.html' : ''}` : '';
     const file = resolve(root, relative);
     if (!relative || !file.startsWith(root + sep)) throw new Error('Not found');
     const extension = file.slice(file.lastIndexOf('.'));

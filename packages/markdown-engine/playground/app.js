@@ -1,4 +1,4 @@
-import { createEditor } from '/dist/index.js';
+import { createEditor } from '../dist/index.js';
 
 const element = document.querySelector('#editor');
 const count = document.querySelector('#character-count');

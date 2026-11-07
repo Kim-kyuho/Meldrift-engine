@@ -1,0 +1,57 @@
+{
+  "name": "@meldrift/markdown-engine",
+  "version": "0.2.0",
+  "description": "Typora-style live Markdown editor and Markdown to HTML compiler for Meldrift",
+  "license": "MIT",
+  "author": "Kyuho Kim",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kim-kyuho/Meldrift-engine.git",
+    "directory": "packages/markdown-engine"
+  },
+  "homepage": "https://github.com/Kim-kyuho/Meldrift-engine/tree/main/packages/markdown-engine#readme",
+  "bugs": {
+    "url": "https://github.com/Kim-kyuho/Meldrift-engine/issues"
+  },
+  "keywords": [
+    "markdown",
+    "editor",
+    "contenteditable",
+    "typora",
+    "wysiwyg",
+    "meldrift"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./style.css"
+  },
+  "files": [
+    "dist",
+    "style.css",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "playground": "npm run build && node scripts/playground-server.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "jsdom": "^30.1.3",
+    "typescript": "^5.9.3"
+  }
+}

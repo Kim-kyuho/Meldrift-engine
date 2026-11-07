@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meldrift Table Engine</title>
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    body { margin: 0; padding: 24px; background: #f4f4f5; font-family: system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; color: #262626; }
+    h1 { margin: 0 0 4px; font-size: 20px; }
+    p { margin: 0 0 16px; color: #737373; font-size: 13px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .controls button { padding: 6px 10px; border: 1px solid #d4d4d4; border-radius: 8px; background: #fff; cursor: pointer; }
+    .card { width: 520px; height: 260px; max-width: 100%; overflow: hidden; resize: both; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+    .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+    .scaled { transform: scale(.75); transform-origin: top left; }
+    pre { width: 360px; max-width: 100%; max-height: 260px; overflow: auto; margin: 0; padding: 12px; border-radius: 12px; background: #171717; color: #e5e5e5; font-size: 12px; }
+    section { margin-bottom: 32px; }
+    ul { margin: 0 0 16px; padding-left: 20px; color: #525252; font-size: 13px; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <h1>Meldrift Table Engine</h1>
+  <p>카드 크기는 오른쪽 아래 모서리로 바꿀 수 있습니다.</p>
+  <ul>
+    <li>셀 클릭: 선택 · 드래그 / Shift+클릭: 범위 선택 · 바로 입력: 값 바꾸기</li>
+    <li>Enter · F2 · 더블클릭 · 선택된 셀 다시 클릭: 편집 · Enter: 완료 · Esc: 취소 · Shift+Enter / Alt+Enter: 셀 안 줄바꿈</li>
+    <li>방향키 · Tab: 이동 · Delete: 지우기 · ⌘C / ⌘X / ⌘V: 엑셀 · 구글 시트와 복사·붙여넣기</li>
+    <li>열 이름 왼쪽 ⋮ 드래그: 열 이동 · 체크박스 왼쪽 ⋮ 드래그: 행 이동 · 경계선 드래그: 너비 · 높이 조절</li>
+  </ul>
+
+  <section>
+    <div class="controls">
+      <button type="button" id="toggle">읽기 전용으로</button>
+      <button type="button" id="reset">처음 데이터로</button>
+    </div>
+    <div class="row">
+      <div class="card" id="card"></div>
+      <pre id="output"></pre>
+    </div>
+  </section>
+
+  <section>
+    <p>고정 너비(layout: fixed) · 75% 축소된 보드</p>
+    <div class="row">
+      <div class="card scaled" id="fixed"></div>
+    </div>
+  </section>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
