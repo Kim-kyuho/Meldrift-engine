@@ -1,6 +1,6 @@
 {
   "name": "@meldrift/table-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Framework-free spreadsheet-style table editor for Meldrift table cards",
   "license": "MIT",
   "author": "Kyuho Kim",

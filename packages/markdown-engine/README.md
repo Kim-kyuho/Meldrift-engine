@@ -43,9 +43,39 @@ editor.getHTML();                 // 현재 편집된 HTML (저장용)
 editor.setMarkdown('## 새 문서'); // Markdown을 편집 가능한 문서로 불러오기
 editor.getMarkdown();             // 현재 편집된 Markdown (저장용)
 editor.setHTML(savedHTML);        // 저장해 둔 HTML을 다시 편집하기
-editor.exec('bold');              // 선택한 텍스트에 서식 적용
+editor.exec('bold');              // 단축키와 같은 서식 명령 (아래 표의 명령 이름)
 editor.destroy();                 // 이벤트 핸들러 제거
 ```
+
+### 단축키
+
+Typora와 같은 단축키입니다. 맥(아이패드 포함)과 그 밖의 환경에서 키가 다르며, 입력 언어와 상관없이 키 위치로 인식합니다(한글 입력 중에도 ⌘B). 서식 단축키는 한 번 더 누르면 서식이 꺼집니다. 선택한 글자가 없으면 커서가 있는 단어에 적용하고, 단어도 없으면 빈 서식을 만들어 기호(`** **`)를 보여 주고 입력을 기다립니다.
+
+| 기능 | 맥 | Windows·Linux | `exec` 명령 |
+| --- | --- | --- | --- |
+| 굵게 | ⌘B | Ctrl+B | `bold` |
+| 기울임 | ⌘I | Ctrl+I | `italic` |
+| 밑줄 | ⌘U | Ctrl+U | `underline` |
+| 취소선 | ⌃⇧\` | Alt+Shift+5 | `strikeThrough` |
+| 인라인 코드 | ⌃\` 또는 ⌘⇧\` | Ctrl+Shift+\` | `code` |
+| 형광펜 (Typora에 없음) | ⌘⇧H | Ctrl+Shift+H | `highlight` |
+| 링크 | ⌘K | Ctrl+K | `link` |
+| 서식 지우기 | ⌘\ | Ctrl+\ | `clearFormat` |
+| 제목 1~6 / 문단 | ⌘1~⌘6 / ⌘0 | Ctrl+1~6 / Ctrl+0 | `h1`~`h6` / `p` |
+| 제목 한 단계 크게 / 작게 | ⌘= / ⌘- | Ctrl+= / Ctrl+- | `headingUp` / `headingDown` |
+| 인용문 | ⌘⌥Q | Ctrl+Shift+Q | `blockquote` |
+| 번호 목록 | ⌘⌥O | Ctrl+Shift+[ | `insertOrderedList` |
+| 글머리 목록 | ⌘⌥U | Ctrl+Shift+] | `insertUnorderedList` |
+| 할 일 목록 | ⌘⌥X | Ctrl+Shift+X | `taskList` |
+| 코드 블록 | ⌘⌥C | Ctrl+Shift+K | `codeBlock` |
+| 구분선 | ⌘⌥- | Ctrl+Shift+- | `hr` |
+| 목록 들여쓰기 / 내어쓰기 | ⌘] / ⌘[ (목록에서 Tab / Shift+Tab) | Ctrl+] / Ctrl+[ | `indent` / `outdent` |
+| 되돌리기 / 다시 실행 | ⌘Z / ⌘⇧Z | Ctrl+Z / Ctrl+Shift+Z | |
+
+- 같은 제목 단축키를 다시 누르면 문단이 되고, 목록·인용문·코드 블록 단축키도 다시 누르면 풀립니다.
+- 링크 단축키는 선택한 글자(또는 단어)를 `[글자](`로 감싸고 커서를 주소 자리에 둡니다. 주소와 `)`를 입력하면 링크가 됩니다. 링크 안에서 누르면 링크를 풉니다.
+- 코드 블록 안에서는 글자 서식 단축키가 동작하지 않습니다.
+- 브라우저가 먼저 가져가는 단축키는 쓸 수 없습니다. 예를 들어 Windows Chrome의 Ctrl+Shift+Q(브라우저 종료)는 브라우저가 먼저 처리합니다.
 
 ### Markdown·HTML로 저장하고 다시 불러오기
 

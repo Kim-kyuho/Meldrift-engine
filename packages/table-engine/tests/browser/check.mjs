@@ -173,6 +173,36 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.match(copied.html, /<table>.*multi<br[^>]*>line.*<\/table>/);
   });
 
+  await check('dragging from a cell up into the header row selects the column names, and they copy too', async () => {
+    await reset();
+    const from = await box(cell(page, 1, 1));
+    const to = await box(page.locator('#card thead th.meldrift-table-column').first());
+    await drag(page, { x: from.x + 20, y: from.y + 10 }, { x: to.x + to.width / 2, y: to.y + 3 });
+    assert.deepEqual(await page.evaluate(() => window.table.model.getSelectedRange()), { top: -1, left: 0, bottom: 1, right: 1 });
+    assert.equal(await page.locator('#card thead th.is-selected').count(), 2);
+    await page.evaluate(() => {
+      window.copied = null;
+      document.addEventListener('copy', event => { window.copied = event.clipboardData.getData('text/plain'); }, { once: true });
+    });
+    await page.keyboard.press(`${command}+c`);
+    assert.equal(await page.evaluate(() => window.copied), '이름\t역할\n김규호\t관리자\nLee\tUser');
+  });
+
+  await check('pasting a table with its header row at a column name renames the columns', async () => {
+    const th = await box(page.locator('#card thead th.meldrift-table-column').first());
+    // The padding above the name, away from the dots, the name box and the delete button.
+    await page.mouse.click(th.x + th.width / 2, th.y + 3);
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'Name\tRole\nA\tB\n');
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    const after = await source(page);
+    assert.deepEqual(after.columns.map(column => column.name), ['Name', 'Role', '메모']);
+    assert.deepEqual([after.rows[0].cells.name, after.rows[0].cells.role], ['A', 'B']);
+    await reset();
+  });
+
   if (name === 'chromium') {
     await check('the system clipboard round-trips cells (Excel and Sheets format)', async () => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${port}` });

@@ -1,4 +1,4 @@
-import { createTableModel, type CellRef, type TableChange, type TableModel, type TableModelOptions, type TableSelection } from './core.js';
+import { createTableModel, TABLE_HEADER_ROW_ID, type CellRef, type TableChange, type TableModel, type TableModelOptions, type TableSelection } from './core.js';
 import { parseHTMLTable, parseTSV, toHTMLTable, toTSV } from './clipboard.js';
 import { createDefaultTableSource, TABLE_COLUMN_MIN_WIDTH, TABLE_ROW_MIN_HEIGHT, type TableColumn, type TableSource } from './source.js';
 
@@ -193,8 +193,19 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   let pointerType = '';
   let endDrag: (() => void) | null = null;
 
-  const cellElement = (cell: CellRef) => rows.get(cell.rowId)?.cells.get(cell.columnId) ?? null;
-  const cellOf = (td: Element): CellRef => ({ rowId: (td.parentElement as HTMLElement).dataset.rowId!, columnId: (td as HTMLElement).dataset.columnId! });
+  // A cell, or a column name in the header row.
+  const CELL = 'td.meldrift-table-cell, th.meldrift-table-column';
+  const cellElement = (cell: CellRef): HTMLTableCellElement | null => cell.rowId === TABLE_HEADER_ROW_ID
+    ? columns.get(cell.columnId)?.th ?? null
+    : rows.get(cell.rowId)?.cells.get(cell.columnId) ?? null;
+  const cellOf = (cell: Element): CellRef => ({
+    rowId: cell.tagName === 'TH' ? TABLE_HEADER_ROW_ID : (cell.parentElement as HTMLElement).dataset.rowId!,
+    columnId: (cell as HTMLElement).dataset.columnId!,
+  });
+  const isHeader = (cell: CellRef) => cell.rowId === TABLE_HEADER_ROW_ID;
+  /** The cell under a pointer target; header controls and handles are not the cell. */
+  const cellAtTarget = (target: Element) => target.closest('input, button, .meldrift-table-grip, .meldrift-table-column-resize')
+    ? null : target.closest<HTMLTableCellElement>(CELL);
   // Pointer distances are in screen pixels; the table may be scaled, as on a zoomed board.
   const scale = () => (root.offsetWidth ? root.getBoundingClientRect().width / root.offsetWidth : 1) || 1;
 
@@ -358,14 +369,14 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   }
 
   function renderSelection() {
-    const source = model.getSource();
     const range = editable ? model.getSelectedRange() : null;
     const selection = editable ? model.getSelection() : null;
     const next = new Set<HTMLTableCellElement>();
     if (range) {
       for (let row = range.top; row <= range.bottom; row++) {
         for (let column = range.left; column <= range.right; column++) {
-          const td = cellElement({ rowId: source.rows[row].id, columnId: source.columns[column].id });
+          const cell = model.cellAt({ row, column });
+          const td = cell && cellElement(cell);
           if (td) next.add(td);
         }
       }
@@ -392,7 +403,9 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   function revealCell(td: HTMLTableCellElement) {
     const box = scroller.getBoundingClientRect(), rect = td.getBoundingClientRect(), ratio = scale();
     const top = box.top + thead.getBoundingClientRect().height;
-    if (rect.top < top) scroller.scrollTop -= (top - rect.top) / ratio;
+    // The header row stays at the top.
+    if (td.tagName === 'TH') { /* only scroll across */ }
+    else if (rect.top < top) scroller.scrollTop -= (top - rect.top) / ratio;
     else if (rect.bottom > box.bottom) scroller.scrollTop += (rect.bottom - box.bottom) / ratio;
     if (rect.left < box.left) scroller.scrollLeft -= (box.left - rect.left) / ratio;
     else if (rect.right > box.right) scroller.scrollLeft += (rect.right - box.right) / ratio;
@@ -445,9 +458,10 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const at = selection && model.positionOf(selection.focus);
     if (!at) return false;
     const source = model.getSource();
-    const index = at.row * source.columns.length + at.column + (back ? -1 : 1);
-    if (index < 0 || index >= source.rows.length * source.columns.length) return false;
-    model.select({ row: Math.floor(index / source.columns.length), column: index % source.columns.length });
+    // The header row comes first, as row -1.
+    const index = (at.row + 1) * source.columns.length + at.column + (back ? -1 : 1);
+    if (index < 0 || index >= (source.rows.length + 1) * source.columns.length) return false;
+    model.select({ row: Math.floor(index / source.columns.length) - 1, column: index % source.columns.length });
     if (activeCell) revealCell(activeCell);
     return true;
   }
@@ -459,7 +473,8 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     if (!editable || composing || event.isComposing || event.keyCode === 229) return;
     const command = event.metaKey || event.ctrlKey;
     if (editing) {
-      if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !command) {
+      // A column name is one line, so every Enter finishes it.
+      if (event.key === 'Enter' && ((!event.shiftKey && !event.altKey) || isHeader(editing)) && !command) {
         event.preventDefault();
         finishEditing(true);
         moveFocus(1, 0);
@@ -520,6 +535,8 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     if (!editable) return;
     if (!editing) startEditing(true);
     if (!editing) return;
+    // A column name stays on one line, also when several lines are pasted into it.
+    if (isHeader(editing) && /[\r\n]/.test(editor.value)) editor.value = editor.value.replace(/\r?\n|\r/g, ' ');
     model.setCell(editing.rowId, editing.columnId, editor.value);
     fitEditor();
   }
@@ -609,8 +626,8 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const anchor = model.getSelection()!.anchor;
     let moved = false;
     trackPointer(down, event => {
-      const over = doc.elementFromPoint(event.clientX, event.clientY)?.closest('td.meldrift-table-cell');
-      if (over && tbody.contains(over)) {
+      const over = doc.elementFromPoint(event.clientX, event.clientY)?.closest(CELL);
+      if (over && grid.contains(over)) {
         const target = cellOf(over);
         if (!sameCell(target, cell)) moved = true;
         model.select(anchor, target);
@@ -736,10 +753,12 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const rowHeader = target.closest('th.meldrift-table-row-header');
     if (target.closest('.meldrift-table-column-resize') && columnHeader) resizeColumnByPointer(event, columnHeader);
     else if (target.closest('.meldrift-table-row-resize') && rowHeader) resizeRowByPointer(event, rowHeader.parentElement as HTMLTableRowElement);
-    else if (columnHeader && !target.closest('input, button')) moveByPointer(event, 'column', columnHeader.dataset.columnId!);
+    else if (columnHeader && target.closest('.meldrift-table-grip')) moveByPointer(event, 'column', columnHeader.dataset.columnId!);
     else if (rowHeader) moveByPointer(event, 'row', (rowHeader.parentElement as HTMLElement).dataset.rowId!);
+    // Typing a column name in its box selects its header cell too.
+    else if (columnHeader && target.matches('input.meldrift-table-column-name')) model.select(cellOf(columnHeader));
     else {
-      const td = target.closest<HTMLTableCellElement>('td.meldrift-table-cell');
+      const td = cellAtTarget(target);
       // Touch keeps scrolling; a tap selects on click.
       if (td && pointerType !== 'touch' && !(editing && target === editor)) selectCellsByPointer(event, td);
     }
@@ -747,13 +766,13 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
 
   function onMouseDown(event: MouseEvent) {
     const target = event.target as Element;
-    if (editable && target.closest('td.meldrift-table-cell') && !(editing && target === editor)) event.preventDefault();
+    if (editable && cellAtTarget(target) && !(editing && target === editor)) event.preventDefault();
   }
 
   function onClick(event: MouseEvent) {
     const target = event.target as Element;
     if (!editable || pointerType !== 'touch' || (editing && target === editor)) return;
-    const td = target.closest<HTMLTableCellElement>('td.meldrift-table-cell');
+    const td = cellAtTarget(target);
     if (!td) return;
     const cell = cellOf(td);
     const selection = model.getSelection();
@@ -765,7 +784,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
 
   function onDoubleClick(event: MouseEvent) {
     const target = event.target as Element;
-    const td = target.closest('td.meldrift-table-cell');
+    const td = cellAtTarget(target);
     if (!editable || !td || target === editor) return;
     model.select(cellOf(td));
     startEditing(false);
@@ -797,12 +816,19 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
       case 'row-selection':
         updateRowSelection();
         return;
-      case 'cells':
+      case 'cells': {
+        const source = model.getSource();
         for (const cell of event.cells) {
+          if (isHeader(cell)) {
+            const column = source.columns.find(item => item.id === cell.columnId);
+            if (column) updateColumn(column, source.columns.length);
+            continue;
+          }
           const td = cellElement(cell);
           if (td) setText(td, model.getCell(cell.rowId, cell.columnId));
         }
         break;
+      }
       case 'column-name': {
         const source = model.getSource();
         const column = source.columns.find(item => item.id === event.columnId);

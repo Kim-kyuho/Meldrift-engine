@@ -71,11 +71,13 @@ span.meldrift-table-column-name { flex: 1; min-width: 0; overflow: hidden; text-
 
 /* Selection and editing */
 
-.meldrift-table-cell.is-active { box-shadow: inset 0 0 0 2px var(--meldrift-table-active); }
-.meldrift-table.has-range .meldrift-table-cell.is-selected { background-color: var(--meldrift-table-range); }
+/* Cells and column names (the header row) are selected alike; the tint keeps the background under it. */
+.meldrift-table :is(.meldrift-table-cell, .meldrift-table-column).is-active { box-shadow: inset 0 0 0 2px var(--meldrift-table-active); }
+.meldrift-table.has-range :is(.meldrift-table-cell, .meldrift-table-column).is-selected { background-image: linear-gradient(var(--meldrift-table-range), var(--meldrift-table-range)); }
 .meldrift-table-editor { position: absolute; inset: 0; width: 100%; opacity: 0; resize: none; overflow: hidden; caret-color: transparent; pointer-events: none; outline: 0; }
-.meldrift-table-cell.is-editing .meldrift-table-cell-text { display: none; }
-.meldrift-table-cell.is-editing .meldrift-table-editor { position: static; display: block; min-height: 28px; opacity: 1; white-space: pre-wrap; overflow-wrap: anywhere; caret-color: auto; pointer-events: auto; }
+.meldrift-table-cell.is-editing .meldrift-table-cell-text, .meldrift-table-column.is-editing .meldrift-table-column-head { display: none; }
+.meldrift-table :is(.meldrift-table-cell, .meldrift-table-column).is-editing > .meldrift-table-editor { position: static; display: block; min-height: 28px; opacity: 1; white-space: pre-wrap; overflow-wrap: anywhere; caret-color: auto; pointer-events: auto; }
+.meldrift-table .meldrift-table-column.is-editing > .meldrift-table-editor { min-height: 20px; font-weight: 600; }
 
 /* Moving and resizing */
 

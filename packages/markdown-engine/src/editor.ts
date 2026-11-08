@@ -247,8 +247,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     }
     notify();
   }
-  function remember() {
-    const state = snapshot();
+  function remember(state = snapshot()) {
     if (undoStack[undoStack.length - 1]?.key !== state.key) undoStack.push(state);
     if (undoStack.length > 200) undoStack.shift();
     redoStack = [];
@@ -591,21 +590,462 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     placeCaret(replacement.parentNode!, Array.prototype.indexOf.call(replacement.parentNode!.childNodes, replacement) + 1);
     return true;
   }
-  function exec(command: string, value?: string): boolean {
-    if (!selectionRange(true)) return false;
-    remember();
-    // Formatting commands create b/i elements on purpose.
-    knownStyleWrappers = null;
-    let success = false;
-    if (command === 'code') success = wrapSelection('code');
-    else if (command === 'link') success = !!value && safeUrl(value) && wrapSelection('a', { href: value });
-    else if (['h1', 'h2', 'h3', 'blockquote', 'pre', 'p'].includes(command)) {
-      success = typeof doc.execCommand === 'function' && doc.execCommand('formatBlock', false, command);
-    } else if (['bold', 'italic', 'strikeThrough', 'insertUnorderedList', 'insertOrderedList'].includes(command)) {
-      success = typeof doc.execCommand === 'function' && doc.execCommand(command, false);
+  // Text directly in a container is the whitespace between blocks; it moves
+  // when blocks are restructured, so positions do not count it.
+  const BLOCK_CONTAINERS = /^(UL|OL|BLOCKQUOTE|ASIDE|SECTION|NAV|TABLE|THEAD|TBODY|TR)$/;
+  function contentTexts(): TreeWalker {
+    return doc.createTreeWalker(element, 4 /* SHOW_TEXT */, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        const content = !!parent && parent !== element && !BLOCK_CONTAINERS.test(parent.tagName) && !parent.closest('[data-meldrift-delimiter]');
+        return content ? 1 /* ACCEPT */ : 2 /* REJECT */;
+      },
+    });
+  }
+  /** A position as the number of content characters before it, not counting shown syntax. */
+  function textOffset(node: Node, offset: number): number {
+    const boundary = doc.createRange();
+    boundary.setStart(node, offset);
+    const walker = contentTexts();
+    let count = 0;
+    while (walker.nextNode()) {
+      const text = walker.currentNode as Text;
+      if (text === node) return count + offset;
+      if (boundary.comparePoint(text, 0) >= 0) return count;
+      count += text.data.length;
     }
-    if (success) notify();
-    return success;
+    return count;
+  }
+  /** The text position at a character offset; at a text boundary, the next or the previous text. */
+  function textPoint(offset: number, forward: boolean): [Node, number] {
+    const walker = contentTexts();
+    let last: Text | null = null;
+    while (walker.nextNode()) {
+      const text = walker.currentNode as Text;
+      if (offset < text.data.length || (offset === text.data.length && !forward)) return [text, offset];
+      offset -= text.data.length;
+      last = text;
+    }
+    return last ? [last, last.data.length] : [element, element.childNodes.length];
+  }
+  function saveSelection(): [number, number] | null {
+    const range = selectionRange(true);
+    return range ? [textOffset(range.startContainer, range.startOffset), textOffset(range.endContainer, range.endOffset)] : null;
+  }
+  function restoreSelection([start, end]: [number, number]) {
+    const selection = doc.getSelection();
+    if (!selection) return;
+    const [startNode, startOffset] = textPoint(start, start !== end);
+    const [endNode, endOffset] = start === end ? [startNode, startOffset] : textPoint(end, false);
+    selection.setBaseAndExtent(startNode, startOffset, endNode, endOffset);
+  }
+  /** Shown syntax is not content; it comes back for the new selection. */
+  function hideSyntax() {
+    element.querySelectorAll('[data-meldrift-delimiter]').forEach(delimiter => delimiter.remove());
+  }
+  /** The block of the selection when it starts and ends in that one block. */
+  function selectedBlock(): HTMLElement | null {
+    const range = selectionRange(true);
+    if (!range) return null;
+    const end = range.cloneRange();
+    end.collapse(false);
+    const block = editableBlock(range);
+    return block && block === editableBlock(end) ? block : null;
+  }
+  function closestIn(node: Node, selector: string, container: HTMLElement): HTMLElement | null {
+    const found = (node.nodeType === 1 ? node as HTMLElement : node.parentElement)?.closest<HTMLElement>(selector);
+    return found && container.contains(found) && found !== container ? found : null;
+  }
+  const INLINE_FORMATS = 'strong, b, em, i, u, del, s, strike, mark, code, sub, sup, small, kbd, span[style], font';
+  function removeEmptyFormats(block: HTMLElement) {
+    block.querySelectorAll<HTMLElement>(`${INLINE_FORMATS}, a`).forEach(format => {
+      if (!format.textContent && !format.querySelector('br, img, input')) format.remove();
+    });
+  }
+  function wrapOffsets(start: number, end: number, tag: string, selector: string) {
+    const range = doc.createRange();
+    range.setStart(...textPoint(start, true));
+    range.setEnd(...textPoint(end, false));
+    const contents = range.extractContents();
+    contents.querySelectorAll(selector).forEach(format => format.replaceWith(...Array.from(format.childNodes)));
+    const wrapper = doc.createElement(tag);
+    wrapper.append(contents);
+    range.insertNode(wrapper);
+  }
+  /** The character offsets of the word at a caret. */
+  function wordAt(range: Range): [number, number] | null {
+    const node = range.startContainer;
+    if (node.nodeType !== 3) return null;
+    const text = (node as Text).data, letter = /[\p{L}\p{N}_]/u;
+    let start = range.startOffset, end = start;
+    while (start > 0 && letter.test(text[start - 1])) start--;
+    while (end < text.length && letter.test(text[end])) end++;
+    if (start === end) return null;
+    const base = textOffset(node, 0);
+    return [base + start, base + end];
+  }
+  // Formats made empty at the caret to type into; removed if the caret leaves them unused.
+  const emptyFormats = new Set<HTMLElement>();
+  function dropUnusedFormats() {
+    const range = selectionRange(true);
+    for (const format of emptyFormats) {
+      const used = (format.textContent || '').replace(/​/g, '');
+      if (!used && element.contains(format) && range && format.contains(range.startContainer)) continue;
+      emptyFormats.delete(format);
+      if (!used) format.remove();
+    }
+  }
+  /** Bold, italic and the other inline formats: on for the selection or word, or off where it already is. */
+  function toggleInline(tag: string, selector: string): boolean {
+    const block = selectedBlock();
+    const saved = saveSelection();
+    if (!block || !saved || block.tagName === 'PRE') return false;
+    hideSyntax();
+    restoreSelection(saved);
+    const range = selectionRange(true)!;
+    const owner = closestIn(range.commonAncestorContainer, selector, block);
+    const [start, end] = saved;
+    if (owner) {
+      const from = textOffset(owner, 0), to = textOffset(owner, owner.childNodes.length);
+      unwrapElement(owner);
+      // Selected text inside a format leaves the rest of it formatted.
+      if (start !== end && from < start) wrapOffsets(from, start, tag, selector);
+      if (start !== end && end < to) wrapOffsets(end, to, tag, selector);
+    } else if (start !== end) wrapOffsets(start, end, tag, selector);
+    else {
+      const word = wordAt(range);
+      if (word) wrapOffsets(word[0], word[1], tag, selector);
+      else {
+        // Nothing to format: an empty format to type into, its syntax shown like Typora.
+        const format = doc.createElement(tag);
+        const caret = doc.createElement('span');
+        caret.dataset.meldriftEscapeCaret = '';
+        caret.append(doc.createTextNode('​'));
+        format.append(caret);
+        range.insertNode(format);
+        placeCaret(caret.firstChild!, 1);
+        emptyFormats.add(format);
+        return true;
+      }
+    }
+    removeEmptyFormats(block);
+    block.normalize();
+    restoreSelection(saved);
+    return true;
+  }
+  /** Remove inline formats from the selection, or from around the caret. */
+  function clearFormat(): boolean {
+    const saved = saveSelection();
+    if (!saved) return false;
+    hideSyntax();
+    restoreSelection(saved);
+    const range = selectionRange(true)!;
+    const formats = new Set<HTMLElement>();
+    for (const node of [range.startContainer, range.endContainer]) {
+      for (let format = closestIn(node, INLINE_FORMATS, element); format; format = closestIn(format.parentNode!, INLINE_FORMATS, element)) formats.add(format);
+    }
+    if (!range.collapsed) element.querySelectorAll<HTMLElement>(INLINE_FORMATS).forEach(format => { if (range.intersectsNode(format)) formats.add(format); });
+    for (const format of formats) if (format.closest('pre')) formats.delete(format);
+    if (!formats.size) return false;
+    formats.forEach(format => unwrapElement(format));
+    element.normalize();
+    restoreSelection(saved);
+    return true;
+  }
+  /** Write `[text](` around the selection or word, so typing the address and `)` makes the link; in a link, remove it. */
+  function toggleLink(): boolean {
+    const block = selectedBlock();
+    const saved = saveSelection();
+    if (!block || !saved || block.tagName === 'PRE') return false;
+    hideSyntax();
+    restoreSelection(saved);
+    const range = selectionRange(true)!;
+    const link = closestIn(range.commonAncestorContainer, 'a', block);
+    if (link) {
+      unwrapElement(link);
+      block.normalize();
+      restoreSelection(saved);
+      return true;
+    }
+    const [start, end] = saved[0] === saved[1] ? wordAt(range) || saved : saved;
+    if (start === end) {
+      const text = doc.createTextNode('[](');
+      range.insertNode(text);
+      placeCaret(text, 1);
+      return true;
+    }
+    const insert = (offset: number, forward: boolean, value: string) => {
+      const at = doc.createRange();
+      at.setStart(...textPoint(offset, forward));
+      at.insertNode(doc.createTextNode(value));
+    };
+    insert(end, false, '](');
+    insert(start, true, '[');
+    block.normalize();
+    restoreSelection([end + 3, end + 3]);
+    return true;
+  }
+  function replaceBlock(block: HTMLElement, tag: string): HTMLElement {
+    const next = doc.createElement(tag);
+    while (block.firstChild) next.append(block.firstChild);
+    if (!next.firstChild) next.append(doc.createElement('br'));
+    block.replaceWith(next);
+    return next;
+  }
+  /** Change a paragraph or heading to a heading level, or 0 for a paragraph; the same heading again makes a paragraph. */
+  function setHeading(level: number): boolean {
+    const block = selectedBlock();
+    const saved = saveSelection();
+    if (!block || !saved || !/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+    const tag = level && block.tagName !== `H${level}` ? `h${level}` : 'p';
+    if (block.tagName !== tag.toUpperCase()) replaceBlock(block, tag);
+    restoreSelection(saved);
+    return true;
+  }
+  /** One heading level up (larger, from a paragraph to heading 6) or down (to a paragraph after heading 6). */
+  function stepHeading(step: number): boolean {
+    const block = selectedBlock();
+    if (!block || !/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+    const level = /^H\d$/.test(block.tagName) ? Number(block.tagName[1]) : 7;
+    const next = Math.min(7, Math.max(1, level + step));
+    return next === level || setHeading(next === 7 ? 0 : next);
+  }
+  function toggleQuote(): boolean {
+    const block = selectedBlock();
+    const saved = saveSelection();
+    if (!block || !saved) return false;
+    const quote = closestIn(block, 'blockquote', element);
+    if (quote) quote.replaceWith(...Array.from(quote.childNodes));
+    else {
+      let target: HTMLElement = block;
+      // A list item is quoted with its whole list.
+      while (target.parentElement && target.parentElement !== element && /^(LI|UL|OL)$/.test(target.tagName)) target = target.parentElement;
+      if (target.tagName === 'DIV') target = replaceBlock(target, 'p');
+      const wrapper = doc.createElement('blockquote');
+      target.replaceWith(wrapper);
+      wrapper.append(target);
+    }
+    restoreSelection(saved);
+    return true;
+  }
+  function createTaskBox(): HTMLInputElement {
+    const box = doc.createElement('input');
+    box.type = 'checkbox';
+    box.setAttribute('contenteditable', 'false');
+    return box;
+  }
+  /** Remove a task checkbox and the space after it; returns whether there was one. */
+  function removeTaskBox(item: HTMLElement): boolean {
+    const box = item.querySelector(':scope > input[type="checkbox"]');
+    if (!box) return false;
+    const space = box.nextSibling;
+    box.remove();
+    if (space?.nodeType === 3 && (space as Text).data.startsWith(' ')) (space as Text).deleteData(0, 1);
+    return true;
+  }
+  function listItemToParagraph(item: HTMLElement) {
+    const list = item.parentElement!;
+    const nested = Array.from(item.children).filter(child => /^(UL|OL)$/.test(child.tagName));
+    nested.forEach(child => child.remove());
+    const paragraph = replaceBlock(item, 'p');
+    const following: Element[] = [];
+    for (let next = paragraph.nextElementSibling; next; next = next.nextElementSibling) following.push(next);
+    const rest = following.length ? list.cloneNode(false) as HTMLElement : null;
+    if (rest) {
+      rest.removeAttribute('start');
+      rest.append(...following);
+    }
+    list.after(paragraph, ...nested, ...(rest ? [rest] : []));
+    if (!list.children.length) list.remove();
+  }
+  /** Bulleted, numbered or task list: make the block a list item, change the list, or turn the item back into a paragraph. */
+  function toggleList(kind: 'ul' | 'ol' | 'task'): boolean {
+    const block = selectedBlock();
+    const saved = saveSelection();
+    if (!block || !saved || block.tagName === 'PRE') return false;
+    const tag = kind === 'ol' ? 'OL' : 'UL';
+    const start = textOffset(block, 0);
+    // A checkbox adds a space before the text, and removing it takes one away.
+    const shift = (by: number) => saved.forEach((offset, index) => { if (offset >= start) saved[index] = Math.max(start, offset + by); });
+    if (block.tagName === 'LI') {
+      const list = block.parentElement!;
+      const isTask = !!block.querySelector(':scope > input[type="checkbox"]');
+      const current = isTask ? 'task' : list.tagName.toLowerCase();
+      if (current === kind) {
+        if (removeTaskBox(block)) shift(-1);
+        listItemToParagraph(block);
+      } else if (kind === 'task') {
+        block.prepend(createTaskBox(), doc.createTextNode(' '));
+        shift(1);
+      } else {
+        if (removeTaskBox(block)) shift(-1);
+        if (list.tagName !== tag) {
+          const replacement = doc.createElement(tag);
+          replacement.append(...Array.from(list.childNodes));
+          list.replaceWith(replacement);
+        }
+      }
+    } else if (/^(P|DIV|H[1-6])$/.test(block.tagName)) {
+      const item = replaceBlock(block, 'li');
+      if (kind === 'task') {
+        item.prepend(createTaskBox(), doc.createTextNode(' '));
+        shift(1);
+      }
+      const previous = item.previousElementSibling, next = item.nextElementSibling;
+      if (previous?.tagName === tag) {
+        previous.append(item);
+        if (next?.tagName === tag) {
+          previous.append(...Array.from(next.childNodes));
+          next.remove();
+        }
+      } else {
+        const list = doc.createElement(tag);
+        item.replaceWith(list);
+        list.append(item);
+      }
+    } else return false;
+    restoreSelection(saved);
+    return true;
+  }
+  /** Make the block a code block, or the code block paragraphs again. */
+  function toggleCodeBlock(): boolean {
+    const block = selectedBlock();
+    if (!block) return false;
+    if (block.tagName === 'PRE') {
+      const lines = (block.textContent || '').replace(/​/g, '').replace(/\n$/, '').split('\n');
+      const paragraphs = lines.map(line => {
+        const paragraph = doc.createElement('p');
+        paragraph.append(line ? doc.createTextNode(line) : doc.createElement('br'));
+        return paragraph;
+      });
+      block.replaceWith(...paragraphs);
+      placeCaret(paragraphs[0], 0);
+      return true;
+    }
+    if (!/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+    hideSyntax();
+    let text = '';
+    const walker = doc.createTreeWalker(block, 5 /* SHOW_ELEMENT | SHOW_TEXT */);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === 3) text += (node as Text).data;
+      else if (node.nodeName === 'BR') text += '\n';
+    }
+    text = text.replace(/​/g, '').replace(/\n$/, '');
+    const pre = doc.createElement('pre'), code = doc.createElement('code');
+    code.append(text ? doc.createTextNode(text) : doc.createElement('br'));
+    pre.append(code);
+    block.replaceWith(pre);
+    placeCaret(code, code.childNodes.length);
+    return true;
+  }
+  function insertRule(): boolean {
+    const block = selectedBlock();
+    if (!block || !/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+    const hr = doc.createElement('hr'), paragraph = doc.createElement('p');
+    paragraph.append(doc.createElement('br'));
+    if (!(block.textContent || '').replace(/​/g, '').trim() && !block.querySelector('img, input')) block.replaceWith(hr, paragraph);
+    else block.after(hr, paragraph);
+    placeCaret(paragraph, 0);
+    return true;
+  }
+  /** Nest a list item under the item before it. */
+  function indentItem(): boolean {
+    const item = selectedBlock();
+    const saved = saveSelection();
+    const previous = item?.previousElementSibling;
+    if (!item || !saved || item.tagName !== 'LI' || previous?.tagName !== 'LI') return false;
+    let list = previous.lastElementChild;
+    if (!list || !/^(UL|OL)$/.test(list.tagName)) {
+      list = doc.createElement(item.parentElement!.tagName);
+      previous.append(list);
+    }
+    list.append(item);
+    restoreSelection(saved);
+    return true;
+  }
+  /** Move a nested list item out to its parent list; the items after it become its own nested list. */
+  function outdentItem(): boolean {
+    const item = selectedBlock();
+    const saved = saveSelection();
+    const list = item?.parentElement;
+    const parent = list?.parentElement;
+    if (!item || !saved || !list || !parent || item.tagName !== 'LI' || parent.tagName !== 'LI') return false;
+    const following: Element[] = [];
+    for (let next = item.nextElementSibling; next; next = next.nextElementSibling) following.push(next);
+    if (following.length) {
+      const rest = doc.createElement(list.tagName);
+      rest.append(...following);
+      item.append(rest);
+    }
+    parent.after(item);
+    if (!list.children.length) list.remove();
+    restoreSelection(saved);
+    return true;
+  }
+  const commands: Record<string, (value?: string) => boolean> = {
+    bold: () => toggleInline('strong', 'strong, b'),
+    italic: () => toggleInline('em', 'em, i'),
+    underline: () => toggleInline('u', 'u'),
+    strikeThrough: () => toggleInline('del', 'del, s, strike'),
+    code: () => toggleInline('code', 'code'),
+    highlight: () => toggleInline('mark', 'mark'),
+    link: value => value === undefined ? toggleLink() : !!value && safeUrl(value) && wrapSelection('a', { href: value }),
+    clearFormat,
+    p: () => setHeading(0),
+    h1: () => setHeading(1), h2: () => setHeading(2), h3: () => setHeading(3),
+    h4: () => setHeading(4), h5: () => setHeading(5), h6: () => setHeading(6),
+    headingUp: () => stepHeading(-1),
+    headingDown: () => stepHeading(1),
+    blockquote: toggleQuote,
+    insertUnorderedList: () => toggleList('ul'),
+    insertOrderedList: () => toggleList('ol'),
+    taskList: () => toggleList('task'),
+    codeBlock: toggleCodeBlock,
+    pre: toggleCodeBlock,
+    hr: insertRule,
+    indent: indentItem,
+    outdent: outdentItem,
+  };
+  function exec(command: string, value?: string): boolean {
+    const action = commands[command];
+    if (!action || !selectionRange(true)) return false;
+    const before = snapshot();
+    if (!action(value)) return false;
+    remember(before);
+    updateInlineSyntax();
+    notify();
+    return true;
+  }
+
+  // Typora's shortcuts, by key position so they work with any input language.
+  const mac = /Mac|iPhone|iPad|iPod/.test(doc.defaultView?.navigator.platform || doc.defaultView?.navigator.userAgent || '');
+  const PLAIN_SHORTCUTS: Record<string, string> = {
+    b: 'bold', i: 'italic', u: 'underline', k: 'link', Backslash: 'clearFormat',
+    0: 'p', 1: 'h1', 2: 'h2', 3: 'h3', 4: 'h4', 5: 'h5', 6: 'h6',
+    Equal: 'headingUp', Minus: 'headingDown', BracketRight: 'indent', BracketLeft: 'outdent',
+  };
+  const MAC_BLOCK_SHORTCUTS: Record<string, string> = { q: 'blockquote', o: 'insertOrderedList', u: 'insertUnorderedList', x: 'taskList', c: 'codeBlock', Minus: 'hr' };
+  const OTHER_BLOCK_SHORTCUTS: Record<string, string> = {
+    Backquote: 'code', q: 'blockquote', BracketLeft: 'insertOrderedList', BracketRight: 'insertUnorderedList', x: 'taskList', k: 'codeBlock', Minus: 'hr',
+  };
+  function shortcutCommand(event: KeyboardEvent): string | null {
+    const code = event.code || '';
+    const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : code;
+    const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = event;
+    if (mac) {
+      if (meta && !ctrl && alt && !shift) return MAC_BLOCK_SHORTCUTS[key] || null;
+      if (meta && !ctrl && !alt && !shift) return PLAIN_SHORTCUTS[key] || null;
+      // Highlight has no Typora shortcut; Command+Shift+Backquote is another inline code key.
+      if (meta && !ctrl && !alt && shift) return key === 'h' ? 'highlight' : key === 'Backquote' ? 'code' : null;
+      if (ctrl && !meta && !alt && key === 'Backquote') return shift ? 'strikeThrough' : 'code';
+      return null;
+    }
+    if (ctrl && !meta && shift && !alt && key === 'h') return 'highlight';
+    if (ctrl && !meta && shift && !alt) return OTHER_BLOCK_SHORTCUTS[key] || null;
+    if (ctrl && !meta && !shift && !alt) return PLAIN_SHORTCUTS[key] || null;
+    if (alt && shift && !ctrl && !meta && key === '5') return 'strikeThrough';
+    return null;
   }
 
   function createSoftLineGap(): HTMLSpanElement {
@@ -1629,6 +2069,18 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       history(event.shiftKey);
       return;
     }
+    const command = shortcutCommand(event);
+    if (command) {
+      // A recognized shortcut never falls back to the browser's own formatting.
+      event.preventDefault();
+      exec(command);
+      return;
+    }
+    // Like Typora, Tab nests a list item and Shift+Tab moves it out.
+    if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && exec(event.shiftKey ? 'outdent' : 'indent')) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (exitQuoteOrCodeBlock() || moveOutsideDelimiter(false) || exitInlineFormatting())) {
       event.preventDefault();
       return;
@@ -1795,7 +2247,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     if (!inserted && insertText(text)) notify();
   }
   function onDrop(event: DragEvent) { event.preventDefault(); }
-  function onSelectionChange() { updateInlineSyntax(); updateCodeLanguage(); }
+  function onSelectionChange() { dropUnusedFormats(); updateInlineSyntax(); updateCodeLanguage(); }
   function onViewportChange() { languagePicker.position(); }
   function onMouseDown() { arrowEntry = null; }
   function onChange(event: Event) {

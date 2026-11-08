@@ -361,3 +361,71 @@ test('destroy removes the table and its listeners', () => {
   assert.equal(changes.length, 0);
   assert.equal(cell(root, 0, 0).textContent, 'Kyu');
 });
+
+const header = (root, column) => root.querySelectorAll('thead th.meldrift-table-column')[column];
+
+test('the header row is selected with the cells and copied with them', () => {
+  const { window, root, table } = setup();
+  click(window, cell(root, 1, 1));
+  click(window, header(root, 0), { shiftKey: true });
+  assert.deepEqual(table.model.getSelectedRange(), { top: -1, left: 0, bottom: 1, right: 1 });
+  assert.ok(header(root, 0).classList.contains('is-selected'));
+  assert.ok(header(root, 1).classList.contains('is-selected'));
+  const written = clipboardEvent(window, editor(root), 'copy');
+  assert.equal(written['text/plain'], 'Name\tRole\nKyu\tAdmin\nLee\tUser');
+  // Ctrl+A selects the header row too.
+  key(window, editor(root), 'a', { ctrlKey: true });
+  assert.deepEqual(table.model.getSelectedRange(), { top: -1, left: 0, bottom: 1, right: 1 });
+});
+
+test('pasting at a column name names the columns and fills the rows', () => {
+  const { window, root, table } = setup();
+  click(window, header(root, 0));
+  assert.ok(header(root, 0).classList.contains('is-active'));
+  clipboardEvent(window, editor(root), 'paste', { 'text/plain': '이름\t역할\t메모\n김\t관리자\t첫째\n' });
+  const source = table.getSource();
+  assert.deepEqual(source.columns.map(column => column.name), ['이름', '역할', '메모']);
+  assert.deepEqual([...root.querySelectorAll('input[aria-label="Column name"]')].map(input => input.value), ['이름', '역할', '메모']);
+  assert.deepEqual(Object.values(source.rows[0].cells), ['김', '관리자', '첫째']);
+  assert.equal(source.rows[1].cells.name, 'Lee');
+});
+
+test('a selected column name is edited like a cell, on one line', () => {
+  const { window, root, table } = setup();
+  click(window, cell(root, 0, 1));
+  key(window, editor(root), 'ArrowUp');
+  assert.ok(header(root, 1).classList.contains('is-active'));
+  type(window, '직책');
+  assert.ok(header(root, 1).classList.contains('is-editing'));
+  assert.equal(table.getSource().columns[1].name, '직책');
+  editor(root).value = '두\n줄';
+  editor(root).dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  assert.equal(table.getSource().columns[1].name, '두 줄');
+  key(window, editor(root), 'Enter', { shiftKey: true });
+  assert.equal(root.querySelector('.is-editing'), null);
+  assert.ok(cell(root, 0, 1).classList.contains('is-active'));
+  assert.equal(root.querySelectorAll('input[aria-label="Column name"]')[1].value, '두 줄');
+  // Delete clears a selected column name.
+  key(window, editor(root), 'ArrowUp');
+  key(window, editor(root), 'Delete');
+  assert.equal(table.getSource().columns[1].name, '');
+});
+
+test('the column name box still edits directly and selects its header cell', () => {
+  const { window, root, table } = setup();
+  const input = root.querySelectorAll('input[aria-label="Column name"]')[1];
+  input.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', pointerId: 1 }));
+  assert.deepEqual(table.model.getSelection().focus, { rowId: '', columnId: 'role' });
+  input.value = 'Job';
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  assert.equal(table.getSource().columns[1].name, 'Job');
+});
+
+test('Tab goes from the last column name to the first cell', () => {
+  const { window, root } = setup();
+  click(window, header(root, 1));
+  key(window, editor(root), 'Tab');
+  assert.ok(cell(root, 0, 0).classList.contains('is-active'));
+  key(window, editor(root), 'Tab', { shiftKey: true });
+  assert.ok(header(root, 1).classList.contains('is-active'));
+});

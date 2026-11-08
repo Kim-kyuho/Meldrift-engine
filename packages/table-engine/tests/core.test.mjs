@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDefaultTableSource, createTableItemId, createTableModel, parseTableSource,
+  createDefaultTableSource, createTableItemId, createTableModel, parseTableSource, TABLE_HEADER_ROW_ID,
   tableSourceToHTML, tableSourceToMarkdown,
 } from '../dist/core.js';
 
@@ -114,8 +114,36 @@ test('the selection follows moved cells and stays near deleted ones', () => {
   assert.deepEqual(model.getSelectedRange(), { top: 1, left: 1, bottom: 1, right: 1 });
   model.moveSelection(5, -5, true);
   assert.deepEqual(model.getSelectedRange(), { top: 1, left: 0, bottom: 1, right: 1 });
+  // Select all includes the header row of column names, row -1.
   model.selectAll();
-  assert.deepEqual(model.getSelectedRange(), { top: 0, left: 0, bottom: 1, right: 1 });
+  assert.deepEqual(model.getSelectedRange(), { top: -1, left: 0, bottom: 1, right: 1 });
+});
+
+test('the header row of column names is part of selections, copying and pasting', () => {
+  const model = createTableModel(saved());
+  model.select({ row: 0, column: 0 });
+  model.moveSelection(-1, 0);
+  assert.deepEqual(model.getSelection().focus, { rowId: TABLE_HEADER_ROW_ID, columnId: 'name' });
+  model.moveSelection(-1, 0);
+  assert.deepEqual(model.getSelectedRange(), { top: -1, left: 0, bottom: -1, right: 0 });
+  model.select({ row: -1, column: 0 }, { row: 1, column: 1 });
+  assert.deepEqual(model.getValues(model.getSelectedRange()), [['Name', 'Role'], ['Kyu', 'Admin'], ['Lee', 'User']]);
+  assert.equal(model.getCell(TABLE_HEADER_ROW_ID, 'role'), 'Role');
+  model.setCell(TABLE_HEADER_ROW_ID, 'role', 'Job');
+  assert.equal(model.getSource().columns[1].name, 'Job');
+  model.clear({ top: -1, left: 0, bottom: -1, right: 0 });
+  assert.equal(model.getSource().columns[0].name, '');
+});
+
+test('pasting at the header row names the columns and fills the rows below', () => {
+  const model = createTableModel(saved());
+  const range = model.paste({ row: -1, column: 1 }, [['역할', '메모'], ['관리자', '첫 줄'], ['사용자', ''], ['손님', '끝']]);
+  const source = model.getSource();
+  assert.deepEqual(range, { top: -1, left: 1, bottom: 2, right: 2 });
+  assert.deepEqual(source.columns.map(column => column.name), ['Name', '역할', '메모']);
+  assert.deepEqual(source.rows.map(row => [row.cells.name, row.cells.role, row.cells[source.columns[2].id]]),
+    [['Kyu', '관리자', '첫 줄'], ['Lee', '사용자', ''], ['Park', '손님', '끝']]);
+  assert.deepEqual(model.getSelectedRange(), range);
 });
 
 test('pasting values writes from a cell and adds the rows and columns they need', () => {

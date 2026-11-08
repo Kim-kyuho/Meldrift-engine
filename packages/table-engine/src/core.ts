@@ -3,13 +3,19 @@ import { createTableItemId, TABLE_COLUMN_MIN_WIDTH, TABLE_ROW_MIN_HEIGHT, type T
 export * from './source.js';
 export * from './clipboard.js';
 
+/**
+ * The row id of the header row in cell references: its cells are the column
+ * names, and its row index is -1, so selections, copying and pasting include it.
+ */
+export const TABLE_HEADER_ROW_ID = '';
+
 /** A cell by the ids of its row and column, which stay the same when rows and columns move. */
 export interface CellRef {
   rowId: string;
   columnId: string;
 }
 
-/** A cell by its current row and column index. */
+/** A cell by its current row and column index; row -1 is the header row. */
 export interface CellPosition {
   row: number;
   column: number;
@@ -138,18 +144,20 @@ export function createTableModel(initial: TableSource, options: TableModelOption
   const rowHeight = (row: TableRow) => row.height ?? minRowHeight;
 
   function positionOf(cell: CellRef): CellPosition | null {
-    const row = source.rows.findIndex(item => item.id === cell.rowId);
+    const row = cell.rowId === TABLE_HEADER_ROW_ID ? -1 : source.rows.findIndex(item => item.id === cell.rowId);
     const column = source.columns.findIndex(item => item.id === cell.columnId);
-    return row < 0 || column < 0 ? null : { row, column };
+    return (row < 0 && cell.rowId !== TABLE_HEADER_ROW_ID) || column < 0 ? null : { row, column };
   }
 
   function cellAt(position: CellPosition): CellRef | null {
-    const row = source.rows[position.row], column = source.columns[position.column];
+    const column = source.columns[position.column];
+    if (position.row === -1) return column ? { rowId: TABLE_HEADER_ROW_ID, columnId: column.id } : null;
+    const row = source.rows[position.row];
     return row && column ? { rowId: row.id, columnId: column.id } : null;
   }
 
   const clampPosition = (position: CellPosition): CellPosition => ({
-    row: clamp(position.row, 0, source.rows.length - 1),
+    row: clamp(position.row, -1, source.rows.length - 1),
     column: clamp(position.column, 0, source.columns.length - 1),
   });
 
@@ -186,15 +194,21 @@ export function createTableModel(initial: TableSource, options: TableModelOption
 
   function setCells(updates: CellUpdate[]) {
     const byRow = new Map<string, CellUpdate[]>();
+    const names = new Map<string, string>();
     const columnIds = new Set(source.columns.map(column => column.id));
     for (const update of updates) {
       if (!columnIds.has(update.columnId)) continue;
+      if (update.rowId === TABLE_HEADER_ROW_ID) {
+        if (source.columns.find(column => column.id === update.columnId)!.name !== update.value) names.set(update.columnId, update.value);
+        continue;
+      }
       const row = source.rows.find(item => item.id === update.rowId);
       if (!row || (row.cells[update.columnId] ?? '') === update.value) continue;
       byRow.set(update.rowId, [...(byRow.get(update.rowId) || []), update]);
     }
-    if (!byRow.size) return;
-    const changed: CellRef[] = [];
+    if (!byRow.size && !names.size) return;
+    const changed: CellRef[] = [...names.keys()].map(columnId => ({ rowId: TABLE_HEADER_ROW_ID, columnId }));
+    const columns = names.size ? source.columns.map(column => names.has(column.id) ? { ...column, name: names.get(column.id)! } : column) : source.columns;
     const rows = source.rows.map(row => {
       const rowUpdates = byRow.get(row.id);
       if (!rowUpdates) return row;
@@ -205,7 +219,7 @@ export function createTableModel(initial: TableSource, options: TableModelOption
       }
       return { ...row, cells };
     });
-    commit({ ...source, rows }, { type: 'cells', cells: changed });
+    commit({ columns, rows }, { type: 'cells', cells: changed });
   }
 
   function newColumns(count: number): TableColumn[] {
@@ -238,7 +252,9 @@ export function createTableModel(initial: TableSource, options: TableModelOption
     for (let row = top; row <= bottom; row++) {
       const cells = source.rows[row]?.cells || {};
       const line: string[] = [];
-      for (let column = left; column <= right; column++) line.push(cells[source.columns[column]?.id] ?? '');
+      for (let column = left; column <= right; column++) {
+        line.push(row === -1 ? source.columns[column]?.name ?? '' : cells[source.columns[column]?.id] ?? '');
+      }
       values.push(line);
     }
     return values;
@@ -249,7 +265,9 @@ export function createTableModel(initial: TableSource, options: TableModelOption
     setSource(next) {
       commit(next, { type: 'source' });
     },
-    getCell: (rowId, columnId) => source.rows.find(row => row.id === rowId)?.cells[columnId] ?? '',
+    getCell: (rowId, columnId) => rowId === TABLE_HEADER_ROW_ID
+      ? source.columns.find(column => column.id === columnId)?.name ?? ''
+      : source.rows.find(row => row.id === rowId)?.cells[columnId] ?? '',
     setCell: (rowId, columnId, value) => setCells([{ rowId, columnId, value }]),
     setCells,
     renameColumn(columnId, name) {
@@ -345,14 +363,17 @@ export function createTableModel(initial: TableSource, options: TableModelOption
         line.forEach((value, offset) => { cells[next.columns[at.column + offset].id] = value; });
         return { ...row, cells };
       });
+      // Pasted at the header row, the first line names the columns.
+      const header = at.row === -1 ? values[0] : null;
+      const columns = header ? next.columns.map((column, index) => index >= at.column && index - at.column < header.length ? { ...column, name: header[index - at.column] } : column) : next.columns;
       const pasted = { top: at.row, left: at.column, bottom: at.row + height - 1, right: at.column + width - 1 };
-      if (extraColumns || extraRows) commit({ columns: next.columns, rows }, { type: 'structure' });
+      if (extraColumns || extraRows) commit({ columns, rows }, { type: 'structure' });
       else {
         const cells: CellRef[] = [];
         for (let row = pasted.top; row <= pasted.bottom; row++) {
           for (let column = pasted.left; column <= pasted.right; column++) cells.push(cellAt({ row, column })!);
         }
-        commit({ ...next, rows }, { type: 'cells', cells });
+        commit({ columns, rows }, { type: 'cells', cells });
       }
       setSelection({ anchor: cellAt({ row: pasted.top, column: pasted.left })!, focus: cellAt({ row: pasted.bottom, column: pasted.right })! });
       return pasted;
@@ -384,7 +405,7 @@ export function createTableModel(initial: TableSource, options: TableModelOption
       model.select(extend ? selection.anchor : next, next);
     },
     selectAll() {
-      setSelection({ anchor: cellAt({ row: 0, column: 0 })!, focus: cellAt({ row: source.rows.length - 1, column: source.columns.length - 1 })! });
+      setSelection({ anchor: cellAt({ row: -1, column: 0 })!, focus: cellAt({ row: source.rows.length - 1, column: source.columns.length - 1 })! });
     },
     clearSelection() {
       if (selection) setSelection(null);
