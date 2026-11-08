@@ -52,7 +52,9 @@ function clipboardEvent(window, target, type, data = {}) {
 test('the Meldrift table card layout: toolbar, header names and cells', () => {
   const { root } = setup();
   assert.ok(root.querySelector('.meldrift-table-toolbar'));
-  assert.deepEqual([...root.querySelectorAll('input[aria-label="Column name"]')].map(input => input.value), ['Name', 'Role']);
+  assert.deepEqual([...root.querySelectorAll('span.meldrift-table-column-name')].map(span => span.textContent), ['Name', 'Role']);
+  // Column names are header cells, not text boxes.
+  assert.equal(root.querySelector('thead input[type="text"]'), null);
   assert.deepEqual([...root.querySelectorAll('tbody td')].map(td => td.textContent), ['Kyu', 'Admin', 'Lee', 'User']);
   assert.equal(root.querySelectorAll('input[aria-label="Select row"]').length, 2);
   assert.ok(root.querySelector('input[aria-label="Select all rows"]'));
@@ -66,13 +68,16 @@ test('the Meldrift table card layout: toolbar, header names and cells', () => {
   assert.equal(root.querySelector('tbody tr').style.height, '37px');
 });
 
-test('column names change as they are typed', () => {
+test('column names change as they are typed into the header cell', () => {
   const { window, root, changes } = setup();
-  const input = root.querySelector('input[aria-label="Column name"]');
-  input.value = 'Member';
-  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  const name = root.querySelector('thead th.meldrift-table-column span.meldrift-table-column-name');
+  click(window, name);
+  assert.ok(name.closest('th').classList.contains('is-active'));
+  type(window, 'Member');
+  assert.equal(editor(root).getAttribute('aria-label'), 'Column name');
   assert.equal(last(changes).columns[0].name, 'Member');
-  assert.equal(root.querySelector('input[aria-label="Column name"]'), input);
+  key(window, editor(root), 'Enter');
+  assert.equal(name.textContent, 'Member');
   assert.equal(button(root, 'Delete Member').getAttribute('aria-label'), 'Delete Member');
 });
 
@@ -116,8 +121,8 @@ test('a column is deleted with its cells but the last column stays', () => {
 test('a read-only table shows values without editing controls', () => {
   const { root } = setup({ editable: false });
   assert.equal(root.dataset.editable, 'false');
-  assert.equal(root.querySelector('input[aria-label="Column name"]'), null);
   assert.deepEqual([...root.querySelectorAll('span.meldrift-table-column-name')].map(span => span.textContent), ['Name', 'Role']);
+  assert.equal(button(root, 'Delete Name'), undefined);
   assert.equal(button(root, 'Row').disabled, true);
   assert.equal(button(root, 'Column').disabled, true);
   root.querySelectorAll('input[type="checkbox"]').forEach(checkbox => assert.equal(checkbox.disabled, true));
@@ -133,7 +138,7 @@ test('switching to read-only and back keeps the data and clears selections', () 
   assert.equal(table.model.getSelectedRows().size, 0);
   assert.equal(root.querySelector('.is-active'), null);
   table.setEditable(true);
-  assert.equal(root.querySelectorAll('input[aria-label="Column name"]').length, 2);
+  assert.ok(button(root, 'Delete Name'));
 });
 
 test('clicking a cell selects it and typing replaces its value', () => {
@@ -322,7 +327,7 @@ test('moved rows and columns reuse their elements', () => {
   table.model.moveColumn('name', 1);
   table.model.moveRow('row-1', 1);
   assert.equal(cell(root, 1, 1), td);
-  assert.deepEqual([...root.querySelectorAll('input[aria-label="Column name"]')].map(input => input.value), ['Role', 'Name']);
+  assert.deepEqual([...root.querySelectorAll('span.meldrift-table-column-name')].map(span => span.textContent), ['Role', 'Name']);
 });
 
 test('saved widths and heights are shown, and the fixed layout uses pixels', () => {
@@ -385,7 +390,7 @@ test('pasting at a column name names the columns and fills the rows', () => {
   clipboardEvent(window, editor(root), 'paste', { 'text/plain': '이름\t역할\t메모\n김\t관리자\t첫째\n' });
   const source = table.getSource();
   assert.deepEqual(source.columns.map(column => column.name), ['이름', '역할', '메모']);
-  assert.deepEqual([...root.querySelectorAll('input[aria-label="Column name"]')].map(input => input.value), ['이름', '역할', '메모']);
+  assert.deepEqual([...root.querySelectorAll('span.meldrift-table-column-name')].map(span => span.textContent), ['이름', '역할', '메모']);
   assert.deepEqual(Object.values(source.rows[0].cells), ['김', '관리자', '첫째']);
   assert.equal(source.rows[1].cells.name, 'Lee');
 });
@@ -404,21 +409,27 @@ test('a selected column name is edited like a cell, on one line', () => {
   key(window, editor(root), 'Enter', { shiftKey: true });
   assert.equal(root.querySelector('.is-editing'), null);
   assert.ok(cell(root, 0, 1).classList.contains('is-active'));
-  assert.equal(root.querySelectorAll('input[aria-label="Column name"]')[1].value, '두 줄');
+  assert.equal(root.querySelectorAll('span.meldrift-table-column-name')[1].textContent, '두 줄');
   // Delete clears a selected column name.
   key(window, editor(root), 'ArrowUp');
   key(window, editor(root), 'Delete');
   assert.equal(table.getSource().columns[1].name, '');
 });
 
-test('the column name box still edits directly and selects its header cell', () => {
+test('clicking a column name selects it like a cell, and Shift+click or double-click work too', () => {
   const { window, root, table } = setup();
-  const input = root.querySelectorAll('input[aria-label="Column name"]')[1];
-  input.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', pointerId: 1 }));
+  const name = column => root.querySelectorAll('span.meldrift-table-column-name')[column];
+  click(window, name(1));
   assert.deepEqual(table.model.getSelection().focus, { rowId: '', columnId: 'role' });
-  input.value = 'Job';
-  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
-  assert.equal(table.getSource().columns[1].name, 'Job');
+  click(window, cell(root, 1, 0), { shiftKey: true });
+  assert.deepEqual(table.model.getSelectedRange(), { top: -1, left: 0, bottom: 1, right: 1 });
+  name(0).dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+  assert.ok(header(root, 0).classList.contains('is-editing'));
+  assert.equal(editor(root).value, 'Name');
+  // Copying and pasting happen in the same place for column names and cells.
+  key(window, editor(root), 'Escape');
+  const written = clipboardEvent(window, editor(root), 'copy');
+  assert.equal(written['text/plain'], 'Name');
 });
 
 test('Tab goes from the last column name to the first cell', () => {

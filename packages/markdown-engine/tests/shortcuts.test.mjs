@@ -264,3 +264,21 @@ test('the keys work with a Korean input source, by key position', () => {
   element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ㅠ', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }));
   assert.equal(editor.getMarkdown(), 'a **b** c\n');
 });
+
+test('headings also have Command+Option and Ctrl+Alt digits, which browsers leave to the page', () => {
+  const mac = setup('제목', 'MacIntel');
+  select(mac.window, mac.element, '제목', 1, 1);
+  press(mac.window, mac.element, 'Digit2', { metaKey: true, altKey: true });
+  assert.equal(mac.editor.getMarkdown(), '## 제목\n');
+  press(mac.window, mac.element, 'Digit0', { metaKey: true, altKey: true });
+  assert.equal(mac.editor.getMarkdown(), '제목\n');
+  // On a Mac, Control and a digit too.
+  press(mac.window, mac.element, 'Digit3', { ctrlKey: true });
+  assert.equal(mac.editor.getMarkdown(), '### 제목\n');
+  press(mac.window, mac.element, 'Digit0', { ctrlKey: true });
+  assert.equal(mac.editor.getMarkdown(), '제목\n');
+  const other = setup('제목');
+  select(other.window, other.element, '제목', 1, 1);
+  press(other.window, other.element, 'Digit5', { ctrlKey: true, altKey: true });
+  assert.equal(other.editor.getMarkdown(), '##### 제목\n');
+});

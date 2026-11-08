@@ -1026,6 +1026,10 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     Equal: 'headingUp', Minus: 'headingDown', BracketRight: 'indent', BracketLeft: 'outdent',
   };
   const MAC_BLOCK_SHORTCUTS: Record<string, string> = { q: 'blockquote', o: 'insertOrderedList', u: 'insertUnorderedList', x: 'taskList', c: 'codeBlock', Minus: 'hr' };
+  // Browsers switch tabs with Command (Ctrl outside the Mac) and a digit before
+  // the page sees the key, so headings also have Control digits on a Mac and
+  // the keys Google Docs and Notion use.
+  const HEADING_SHORTCUTS: Record<string, string> = { 0: 'p', 1: 'h1', 2: 'h2', 3: 'h3', 4: 'h4', 5: 'h5', 6: 'h6' };
   const OTHER_BLOCK_SHORTCUTS: Record<string, string> = {
     Backquote: 'code', q: 'blockquote', BracketLeft: 'insertOrderedList', BracketRight: 'insertUnorderedList', x: 'taskList', k: 'codeBlock', Minus: 'hr',
   };
@@ -1034,13 +1038,15 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : code;
     const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = event;
     if (mac) {
-      if (meta && !ctrl && alt && !shift) return MAC_BLOCK_SHORTCUTS[key] || null;
+      if (meta && !ctrl && alt && !shift) return MAC_BLOCK_SHORTCUTS[key] || HEADING_SHORTCUTS[key] || null;
       if (meta && !ctrl && !alt && !shift) return PLAIN_SHORTCUTS[key] || null;
       // Highlight has no Typora shortcut; Command+Shift+Backquote is another inline code key.
       if (meta && !ctrl && !alt && shift) return key === 'h' ? 'highlight' : key === 'Backquote' ? 'code' : null;
       if (ctrl && !meta && !alt && key === 'Backquote') return shift ? 'strikeThrough' : 'code';
+      if (ctrl && !meta && !alt && !shift) return HEADING_SHORTCUTS[key] || null;
       return null;
     }
+    if (ctrl && !meta && alt && !shift) return HEADING_SHORTCUTS[key] || null;
     if (ctrl && !meta && shift && !alt && key === 'h') return 'highlight';
     if (ctrl && !meta && shift && !alt) return OTHER_BLOCK_SHORTCUTS[key] || null;
     if (ctrl && !meta && !shift && !alt) return PLAIN_SHORTCUTS[key] || null;

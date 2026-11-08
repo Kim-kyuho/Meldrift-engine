@@ -48,7 +48,7 @@ table.destroy();            // 요소와 이벤트 핸들러 제거
 | `toolbar` | `true` | 위쪽의 Row·Column 버튼 표시 |
 | `minColumnWidth` / `maxColumnWidth` | `80` / 없음 | 열 너비 범위 |
 | `minRowHeight` | `37` | 행 최소 높이 |
-| `labels` | 영어 | 버튼과 접근성 이름 (`addRow`, `addColumn`, `columnName`, `newColumn(n)` 등) |
+| `labels` | 영어 | 버튼과 접근성 이름 (`addRow`, `addColumn`, `columnName`(열 이름을 편집할 때 입력칸 이름), `newColumn(n)` 등) |
 | `buttonClassName` | | 툴바 버튼에 더할 클래스 |
 | `onChange(source, change)` | | 저장할 데이터가 바뀔 때. `change.type`은 `cells`, `structure`, `column-name`, `column-width`, `row-height` |
 | `onSelectionChange(selection)` | | 셀 선택이 바뀔 때 |
@@ -84,7 +84,7 @@ tableSourceToHTML(source);           // 셀 글자를 이스케이프한 HTML �
 | --- | --- |
 | 셀 선택 | 클릭, 방향키, Tab / Shift+Tab, Home / End, Ctrl(⌘)+방향키 (끝으로) |
 | 범위 선택 | 드래그, Shift+클릭, Shift+방향키, Ctrl(⌘)+A (열 이름 행 포함) |
-| 열 이름 선택 | 머리글의 빈 곳 클릭, 첫 행에서 ↑, 셀에서 머리글까지 드래그. 열 이름 칸을 클릭하면 바로 고칠 수도 있음 |
+| 열 이름 | 데이터 셀과 똑같이 다룸: 클릭으로 선택, 드래그·Shift+클릭으로 셀과 함께 범위 선택, 바로 입력·Enter·더블클릭으로 편집(한 줄), Delete로 지우기 |
 | 편집 시작 | 바로 입력(값을 바꿈), Enter, F2, 더블클릭, 선택한 셀을 다시 클릭(터치에서는 다시 탭) |
 | 편집 중 | Enter: 완료 후 아래로 · Tab: 완료 후 오른쪽으로 · Esc: 취소 · Shift+Enter / Alt+Enter: 셀 안 줄바꿈 |
 | 지우기 | Delete / Backspace (선택 범위 전체) |

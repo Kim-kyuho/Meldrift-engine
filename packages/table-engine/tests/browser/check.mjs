@@ -100,14 +100,14 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
 
   await check('a column moves by dragging the vertical dots left of its name', async () => {
     const grip = await box(page.locator('#card thead th.meldrift-table-column').first().locator('.meldrift-table-grip'));
-    const name = await box(page.locator('#card thead input[aria-label="Column name"]').first());
+    const name = await box(page.locator('#card thead span.meldrift-table-column-name').first());
     assert.ok(grip.width > 0 && grip.x + grip.width <= name.x, 'the dots are left of the name');
     const lastTh = await box(page.locator('#card thead th.meldrift-table-column').nth(2));
     await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: lastTh.x + lastTh.width - 5, y: grip.y });
     const after = await source(page);
     assert.deepEqual(after.columns.map(column => column.id), ['role', 'note', 'name']);
     assert.deepEqual(after.rows.map(row => row.cells.name), ['佐藤', 'Lee', '김규호']);
-    const headers = await page.locator('#card thead input[aria-label="Column name"]').evaluateAll(inputs => inputs.map(input => input.value));
+    const headers = await page.locator('#card thead span.meldrift-table-column-name').allTextContents();
     assert.deepEqual(headers, ['역할', '메모', '이름']);
   });
 
@@ -188,10 +188,16 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await page.evaluate(() => window.copied), '이름\t역할\n김규호\t관리자\nLee\tUser');
   });
 
+  await check('dragging from a column name down into the cells selects them together', async () => {
+    const name = await box(page.locator('#card thead span.meldrift-table-column-name').first());
+    const to = await box(cell(page, 1, 1));
+    await drag(page, { x: name.x + 5, y: name.y + name.height / 2 }, { x: to.x + 20, y: to.y + 10 });
+    assert.deepEqual(await page.evaluate(() => window.table.model.getSelectedRange()), { top: -1, left: 0, bottom: 1, right: 1 });
+  });
+
   await check('pasting a table with its header row at a column name renames the columns', async () => {
     const th = await box(page.locator('#card thead th.meldrift-table-column').first());
-    // The padding above the name, away from the dots, the name box and the delete button.
-    await page.mouse.click(th.x + th.width / 2, th.y + 3);
+    await page.locator('#card thead span.meldrift-table-column-name').first().click();
     await page.evaluate(() => {
       const data = new DataTransfer();
       data.setData('text/plain', 'Name\tRole\nA\tB\n');
@@ -242,7 +248,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await cell(page, 0, 0).click();
     await page.keyboard.type('x');
     assert.equal((await source(page)).rows[0].cells.name, '김규호');
-    assert.equal(await page.locator('#card input[aria-label="Column name"]').count(), 0);
+    assert.equal(await page.locator('#card .meldrift-table-column-delete').count(), 0);
   });
 
   await context.close();

@@ -74,8 +74,7 @@ const GRIP = '<svg viewBox="0 0 4 14" width="4" height="14" fill="currentColor" 
 interface ColumnView {
   th: HTMLTableCellElement;
   label: HTMLDivElement;
-  nameInput: HTMLInputElement;
-  nameText: HTMLSpanElement;
+  name: HTMLSpanElement;
   remove: HTMLButtonElement;
 }
 
@@ -215,11 +214,9 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     th.dataset.columnId = id;
     const head = create('div', 'meldrift-table-column-head');
     const label = create('div', 'meldrift-table-column-label');
-    const nameInput = create('input', 'meldrift-table-column-name');
-    nameInput.type = 'text';
-    nameInput.setAttribute('aria-label', labels.columnName);
-    nameInput.addEventListener('input', () => model.renameColumn(id, nameInput.value));
-    const nameText = create('span', 'meldrift-table-column-name');
+    // The name is a cell of the header row: selected, copied and edited like the other cells.
+    const name = create('span', 'meldrift-table-column-name');
+    label.append(name);
     const remove = create('button', 'meldrift-table-column-delete');
     remove.type = 'button';
     remove.innerHTML = CROSS;
@@ -228,24 +225,15 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     resize.setAttribute('aria-hidden', 'true');
     head.append(createGrip(labels.moveColumn), label);
     th.append(head, resize);
-    return { th, label, nameInput, nameText, remove };
+    return { th, label, name, remove };
   }
 
   function updateColumn(column: TableColumn, count: number) {
-    const { label, nameInput, nameText, remove } = columns.get(column.id)!;
-    if (nameInput.value !== column.name) nameInput.value = column.name;
-    if (nameText.textContent !== column.name) nameText.textContent = column.name;
+    const { label, name, remove } = columns.get(column.id)!;
+    if (name.textContent !== column.name) name.textContent = column.name;
     remove.setAttribute('aria-label', labels.deleteColumn(column.name));
-    if (editable) {
-      nameText.remove();
-      if (nameInput.parentNode !== label) label.prepend(nameInput);
-      if (count > 1) { if (remove.parentNode !== label) label.append(remove); }
-      else remove.remove();
-    } else {
-      nameInput.remove();
-      remove.remove();
-      if (nameText.parentNode !== label) label.append(nameText);
-    }
+    if (editable && count > 1) { if (remove.parentNode !== label) label.append(remove); }
+    else remove.remove();
   }
 
   function createRowView(id: string): RowView {
@@ -425,6 +413,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const td = cellElement(cell);
     if (!td) return;
     editing = { ...cell, original: model.getCell(cell.rowId, cell.columnId) };
+    editor.setAttribute('aria-label', isHeader(cell) ? labels.columnName : labels.cellEditor);
     td.classList.add('is-editing');
     root.classList.add('is-editing');
     if (!replace) {
@@ -755,8 +744,6 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     else if (target.closest('.meldrift-table-row-resize') && rowHeader) resizeRowByPointer(event, rowHeader.parentElement as HTMLTableRowElement);
     else if (columnHeader && target.closest('.meldrift-table-grip')) moveByPointer(event, 'column', columnHeader.dataset.columnId!);
     else if (rowHeader) moveByPointer(event, 'row', (rowHeader.parentElement as HTMLElement).dataset.rowId!);
-    // Typing a column name in its box selects its header cell too.
-    else if (columnHeader && target.matches('input.meldrift-table-column-name')) model.select(cellOf(columnHeader));
     else {
       const td = cellAtTarget(target);
       // Touch keeps scrolling; a tap selects on click.

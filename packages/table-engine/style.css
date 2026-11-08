@@ -62,7 +62,6 @@
 
 .meldrift-table-column-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .meldrift-table-column-label { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
-input.meldrift-table-column-name { flex: 1; min-width: 0; font-weight: 600; outline: 0; }
 span.meldrift-table-column-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meldrift-table-column-delete { display: flex; flex-shrink: 0; color: var(--meldrift-table-muted); cursor: pointer; }
 .meldrift-table-column-delete:hover { color: var(--meldrift-table-danger-hover); }
@@ -81,8 +80,8 @@ span.meldrift-table-column-name { flex: 1; min-width: 0; overflow: hidden; text-
 
 /* Moving and resizing */
 
-.meldrift-table[data-editable="true"] :is(.meldrift-table-column, .meldrift-table-row-header) { cursor: grab; touch-action: none; }
-.meldrift-table[data-editable="true"] input.meldrift-table-column-name { cursor: text; }
+.meldrift-table[data-editable="true"] .meldrift-table-row-header { cursor: grab; touch-action: none; }
+.meldrift-table[data-editable="true"] .meldrift-table-grip { touch-action: none; }
 .meldrift-table.is-moving, .meldrift-table.is-moving * { cursor: grabbing; }
 .meldrift-table .is-dragging { opacity: .5; }
 .meldrift-table-drop { position: absolute; z-index: 3; width: 2px; height: 2px; background: var(--meldrift-table-active); pointer-events: none; }
