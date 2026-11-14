@@ -6,10 +6,12 @@ Meldrift에서 쓰는 편집 엔진을 모은 저장소입니다. 패키지마�
 | --- | --- | --- |
 | [`@meldrift/markdown-engine`](packages/markdown-engine) | `packages/markdown-engine` | Typora 방식의 Markdown 편집기와 Markdown → HTML 컴파일러 |
 | [`@meldrift/table-engine`](packages/table-engine) | `packages/table-engine` | 스프레드시트 방식의 표 편집기 (테이블 카드) |
+| [`@meldrift/diagram-engine`](packages/diagram-engine) | `packages/diagram-engine` | Mermaid 다이어그램 편집기와 렌더러 (다이어그램 카드) |
 
 ```sh
 npm install @meldrift/markdown-engine
 npm install @meldrift/table-engine
+npm install @meldrift/diagram-engine
 ```
 
 ## 개발
@@ -28,6 +30,7 @@ npm run playground   # http://127.0.0.1:4170 (탭으로 두 엔진 확인)
 ```sh
 npm publish -w @meldrift/markdown-engine
 npm publish -w @meldrift/table-engine
+npm publish -w @meldrift/diagram-engine
 ```
 
 ## 라이선스

@@ -28,11 +28,13 @@
     <div role="tablist" aria-label="엔진">
       <button type="button" role="tab" id="tab-markdown" aria-controls="panel-markdown" data-tab="markdown">마크다운 엔진</button>
       <button type="button" role="tab" id="tab-table" aria-controls="panel-table" data-tab="table">테이블 엔진</button>
+      <button type="button" role="tab" id="tab-diagram" aria-controls="panel-diagram" data-tab="diagram">다이어그램 엔진</button>
     </div>
   </header>
   <main>
     <iframe id="panel-markdown" role="tabpanel" aria-labelledby="tab-markdown" title="마크다운 엔진" src="/packages/markdown-engine/playground/"></iframe>
     <iframe id="panel-table" role="tabpanel" aria-labelledby="tab-table" title="테이블 엔진" src="/packages/table-engine/playground/" hidden></iframe>
+    <iframe id="panel-diagram" role="tabpanel" aria-labelledby="tab-diagram" title="다이어그램 엔진" src="/packages/diagram-engine/playground/" hidden></iframe>
   </main>
   <script>
     const tabs = [...document.querySelectorAll('[role="tab"]')];

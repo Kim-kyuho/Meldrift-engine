@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const port = Number(process.env.PORT || 4170);
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2' };
-const packageFile = /^\/packages\/(?:markdown-engine|table-engine)\/(?:dist\/|playground\/|style\.css$)/;
+const packageFile = /^\/packages\/(?:markdown-engine|table-engine|diagram-engine)\/(?:dist\/|playground\/|style\.css$)/;
 
 createServer(async (request, response) => {
   try {

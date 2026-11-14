@@ -1,0 +1,384 @@
+// Checks drawing, node dragging, the palette and the editor in real browsers.
+//
+//   PLAYWRIGHT_CORE=/path/to/playwright-core node tests/browser/check.mjs
+//
+// It runs against the playground; build first (npm run build).
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const { chromium, webkit } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const port = 4186;
+const server = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/playground-server.mjs', import.meta.url))], { env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
+await new Promise(resolve => setTimeout(resolve, 400));
+
+const results = [];
+async function check(name, run) {
+  try {
+    await run();
+    results.push(`  ✔ ${name}`);
+  } catch (error) {
+    results.push(`  ✖ ${name}\n    ${String(error.message).split('\n').slice(0, 6).join('\n    ')}`);
+    process.exitCode = 1;
+  }
+}
+
+const graphs = {
+  flowchart: 'flowchart LR\n    A["Start"] --> B["Next"]\n    B --> C["End"]',
+  swimlanes: 'swimlane-beta LR\n    subgraph Team\n      A["Start"]\n      B["End"]\n    end\n    A --> B',
+  state: 'stateDiagram-v2\n    [*] --> Still\n    Still --> Moving\n    Moving --> [*]',
+  class: 'classDiagram\n    class Animal\n    class Duck\n    Animal <|-- Duck',
+  er: 'erDiagram\n    CUSTOMER ||--o{ ORDER : places',
+  requirement: 'requirementDiagram\n    requirement req1 {\n      id: 1\n      text: "Login"\n      risk: low\n      verifymethod: test\n    }\n    element el1 {\n      type: "App"\n    }\n    el1 - satisfies -> req1',
+};
+
+for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
+  const browser = await type.launch();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.waitForFunction(() => window.diagram && document.querySelector('.meldrift-diagram-svg svg'));
+  results.push(name);
+  const setSource = source => page.evaluate(async source => { window.diagram.setSource(source); await window.diagram.renderer.setSource(source); }, source);
+  const state = () => page.evaluate(() => ({ source: window.diagram.getSource(), error: window.diagram.renderer.getError(), svg: !!window.diagram.renderer.getSvg() }));
+
+  await check('all 34 templates are drawn', async () => {
+    const failed = await page.evaluate(async () => {
+      const { mermaidDiagramDefinitions } = window.engine;
+      const bad = [];
+      for (const definition of mermaidDiagramDefinitions) {
+        await window.diagram.renderer.setSource(definition.template);
+        if (window.diagram.renderer.getError() || !window.diagram.renderer.getSvg()) bad.push(`${definition.id}: ${window.diagram.renderer.getError()}`);
+      }
+      return bad;
+    });
+    assert.deepEqual(failed, []);
+  });
+
+  for (const [graph, source] of Object.entries(graphs)) {
+    await check(`${graph}: a dragged node keeps its connectors and its saved position`, async () => {
+      await setSource(source);
+      const node = page.locator('.meldrift-diagram-svg g.node').nth(1);
+      const edge = page.locator('.meldrift-diagram-svg path[data-edge="true"]').first();
+      const before = await node.boundingBox();
+      const pathBefore = await edge.getAttribute('d');
+      const svgBefore = await page.evaluate(() => document.querySelector('.meldrift-diagram-svg svg').id);
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(before.x + before.width / 2 + 50, before.y + before.height / 2 + 40, { steps: 6 });
+      await page.mouse.up();
+      const after = await node.boundingBox();
+      assert.ok(Math.abs(after.x - before.x - 50) <= 2 && Math.abs(after.y - before.y - 40) <= 2, `moved ${after.x - before.x}, ${after.y - before.y}`);
+      assert.notEqual(await edge.getAttribute('d'), pathBefore, 'connector did not follow');
+      const saved = (await state()).source;
+      assert.match(saved, /\n%% meldrift-layout: \{"[^"]+":\[-?\d+,-?\d+\]\}$/);
+      // Moving a node does not draw the diagram again.
+      assert.equal(await page.evaluate(() => document.querySelector('.meldrift-diagram-svg svg').id), svgBefore);
+      // Drawn again from the saved source, the node is where it was left.
+      await setSource(source);
+      await setSource(saved);
+      const restored = await node.boundingBox();
+      assert.ok(Math.abs(restored.x - after.x) <= 2 && Math.abs(restored.y - after.y) <= 2, `restored at ${restored.x - after.x}, ${restored.y - after.y}`);
+    });
+  }
+
+  await check('a read-only renderer shows saved positions but does not drag', async () => {
+    const moved = await page.evaluate(async () => {
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:300px';
+      document.body.append(host);
+      const plain = 'flowchart LR\n    A["Start"] --> B["End"]';
+      const box = async source => {
+        const renderer = window.engine.createDiagramRenderer(host, { source, draggable: false, palette: false });
+        await renderer.setSource(source);
+        const rect = host.querySelectorAll('g.node')[1].getBoundingClientRect();
+        const draggable = renderer.element.hasAttribute('data-draggable');
+        renderer.destroy();
+        return { x: rect.x, draggable };
+      };
+      const before = await box(plain);
+      const after = await box(`${plain}\n%% meldrift-layout: {"B":[0,0],"A":[40,0]}`);
+      const shifted = await box(`${plain}\n%% meldrift-layout: {"B":[40,0]}`);
+      host.remove();
+      return { same: after.x - before.x, shifted: shifted.x - before.x, draggable: before.draggable };
+    });
+    assert.equal(moved.draggable, false);
+    assert.ok(Math.abs(moved.same) < 1 && moved.shifted > 10, JSON.stringify(moved));
+  });
+
+  await check('a sequence diagram is drawn without node dragging', async () => {
+    await setSource('sequenceDiagram\n    participant A as User\n    participant B as System\n    A->>B: Request');
+    assert.equal(await page.evaluate(() => document.querySelector('.meldrift-diagram-renderer').hasAttribute('data-draggable')), false);
+  });
+
+  const flow = 'flowchart LR\n    A["Start"] --> B["Next"]\n    C["Other"]';
+  const nodeBox = id => page.evaluate(id => {
+    const box = document.querySelector(`.meldrift-diagram-svg g.node[id*="-flowchart-${id}-"]`).getBoundingClientRect();
+    return { x: box.x, y: box.y, width: box.width, height: box.height };
+  }, id);
+  // Every straight part of an arrow is horizontal or vertical.
+  const rightAngled = index => page.evaluate(index => {
+    const d = document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]')[index].getAttribute('d');
+    let x = 0, y = 0;
+    for (const [, command, numbers] of d.matchAll(/([MLQ])([^MLQ]*)/g)) {
+      const values = numbers.split(/[ ,]+/).filter(Boolean).map(Number);
+      const [nx, ny] = values.slice(-2);
+      if (command === 'L' && Math.abs(nx - x) > 0.5 && Math.abs(ny - y) > 0.5) return false;
+      x = nx; y = ny;
+    }
+    return true;
+  }, index);
+  const edgeMiddle = index => page.evaluate(index => {
+    const path = document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]')[index];
+    const point = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM());
+    return { x: point.x, y: point.y };
+  }, index);
+  const paletteLabels = () => page.locator('.meldrift-diagram-shape').allTextContents();
+
+  await check('without a selection the palette has shapes but no arrows', async () => {
+    await setSource(flow);
+    const labels = await paletteLabels();
+    assert.ok(labels.includes('Diamond') && !labels.some(label => /arrow|link/i.test(label)), labels.join(','));
+  });
+
+  await check('clicking a node selects it and shows its four circles; hovering shows another node\'s', async () => {
+    const a = await nodeBox('A');
+    await page.mouse.click(a.x + a.width / 2, a.y + a.height / 2);
+    assert.equal(await page.locator('.meldrift-diagram-selection:not(.meldrift-diagram-target)').isVisible(), true);
+    assert.equal(await page.locator('.meldrift-diagram-handle:visible').count(), 4);
+    const right = await page.locator('.meldrift-diagram-handle:not(.meldrift-diagram-target-handle)[data-side="right"]').boundingBox();
+    assert.ok(Math.abs(right.x + right.width / 2 - (a.x + a.width)) < 6, 'right circle is not on the right edge');
+    const c = await nodeBox('C');
+    await page.mouse.move(c.x + c.width / 2, c.y + c.height / 2);
+    const top = await page.locator('.meldrift-diagram-handle:not(.meldrift-diagram-target-handle)[data-side="top"]').boundingBox();
+    assert.ok(Math.abs(top.y + top.height / 2 - c.y) < 6, 'circles did not follow the hovered node');
+  });
+
+  const connect = async (from, to, finish = true) => {
+    const a = await nodeBox(from);
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    const handle = await page.locator('.meldrift-diagram-handle:not(.meldrift-diagram-target-handle)[data-side="bottom"]').boundingBox();
+    const b = await nodeBox(to);
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    // Onto the target's top circle.
+    await page.mouse.move(b.x + b.width / 2, b.y, { steps: 8 });
+    if (finish) await page.mouse.up();
+  };
+
+  await check('dragging from a circle onto another node\'s circle connects them with an arrow', async () => {
+    const edges = await page.locator('.meldrift-diagram-svg path[data-edge="true"]').count();
+    await connect('B', 'C', false);
+    assert.equal(await page.locator('.meldrift-diagram-target-handle:visible').count(), 4);
+    const c = await nodeBox('C');
+    const top = await page.locator('.meldrift-diagram-target-handle[data-side="top"]').boundingBox();
+    assert.ok(Math.abs(top.y + top.height / 2 - c.y) < 6, 'target circles are not on the target');
+    await page.mouse.up();
+    assert.match((await state()).source, /\n {4}B --> C$/);
+    await page.waitForFunction(count => document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]').length === count + 1, edges);
+  });
+
+  await check('nodes already connected cannot be connected again, in either direction', async () => {
+    const before = (await state()).source;
+    await connect('B', 'A', false);
+    assert.equal(await page.locator('.meldrift-diagram-target.is-blocked').isVisible(), true);
+    assert.equal(await page.locator('.meldrift-diagram-target-handle:visible').count(), 0);
+    await page.mouse.up();
+    await connect('C', 'B');
+    assert.equal((await state()).source, before);
+  });
+
+  await check('a moved node\'s arrows turn at right angles', async () => {
+    const b = await nodeBox('B');
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2 + 30, b.y + b.height / 2 + 90, { steps: 6 });
+    await page.mouse.up();
+    for (const index of [0, 1]) assert.equal(await rightAngled(index), true, `arrow ${index} has a slanted part`);
+  });
+
+  await check('double-clicking a node renames it on the drawing; Escape cancels', async () => {
+    await setSource(flow);
+    const a = await nodeBox('A');
+    await page.mouse.dblclick(a.x + a.width / 2, a.y + a.height / 2);
+    const field = page.locator('.meldrift-diagram-input');
+    assert.equal(await field.inputValue(), 'Start');
+    await field.fill('Begin');
+    await page.keyboard.press('Enter');
+    assert.match((await state()).source, /A\["Begin"\] --> B/);
+    await page.waitForFunction(() => document.querySelector('.meldrift-diagram-svg g.node').textContent.includes('Begin'));
+    // Enter on the still selected node edits again; Escape keeps the name.
+    await page.keyboard.press('Enter');
+    await page.locator('.meldrift-diagram-input').fill('Nope');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.meldrift-diagram-input').count(), 0);
+    assert.match((await state()).source, /A\["Begin"\]/);
+  });
+
+  await check('a selected arrow shows only arrow types in the palette, and choosing one changes it', async () => {
+    const middle = await edgeMiddle(0);
+    await page.mouse.click(middle.x, middle.y);
+    const labels = await paletteLabels();
+    assert.deepEqual(labels, ['Arrow', 'Open link', 'Dotted arrow', 'Dotted link', 'Thick arrow', 'Thick link', 'Circle end', 'Cross end']);
+    assert.equal(await page.locator('.meldrift-diagram-shape[aria-pressed="true"]').textContent(), 'Arrow');
+    await page.locator('.meldrift-diagram-shape', { hasText: /^Dotted arrow$/ }).click();
+    assert.match((await state()).source, /A\["Begin"\] -\.-> B/);
+    await page.waitForFunction(() => document.querySelector('.meldrift-diagram-shape[aria-pressed="true"]')?.textContent === 'Dotted arrow');
+  });
+
+  await check('double-clicking an arrow adds an annotation; clicking the background clears the selection', async () => {
+    const middle = await edgeMiddle(0);
+    await page.mouse.dblclick(middle.x, middle.y);
+    await page.locator('.meldrift-diagram-input').fill('next');
+    await page.keyboard.press('Enter');
+    assert.match((await state()).source, /A\["Begin"\] -\.->\|next\| B/);
+    await page.waitForFunction(() => [...document.querySelectorAll('.meldrift-diagram-svg g.edgeLabel')].some(label => label.textContent.includes('next')));
+    const canvas = await page.locator('.meldrift-diagram-canvas').boundingBox();
+    await page.mouse.click(canvas.x + 8, canvas.y + canvas.height - 8);
+    assert.ok((await paletteLabels()).includes('Diamond'));
+    assert.equal(await page.locator('.meldrift-diagram-selection:not(.meldrift-diagram-target)').isVisible(), false);
+  });
+
+  await check('Delete removes a selected arrow and keeps its nodes; a deleted node takes its arrows', async () => {
+    await setSource('flowchart LR\n    A["Start"] --> B["Next"]\n    B --> C["End"]');
+    const middle = await edgeMiddle(0);
+    await page.mouse.click(middle.x, middle.y);
+    await page.keyboard.press('Delete');
+    assert.equal((await state()).source, 'flowchart LR\n    A["Start"]\n    B["Next"]\n    B --> C["End"]');
+    await page.waitForFunction(() => document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]').length === 1);
+    const b = await nodeBox('B');
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    await page.keyboard.press('Backspace');
+    assert.equal((await state()).source, 'flowchart LR\n    A["Start"]\n    C["End"]');
+    await page.waitForFunction(() => document.querySelectorAll('.meldrift-diagram-svg g.node').length === 2 && !document.querySelector('.meldrift-diagram-svg path[data-edge="true"]'));
+  });
+
+  await check('the × button deletes the selection without a keyboard', async () => {
+    await setSource('flowchart LR\n    A["Start"] --> B["Next"]\n    B --> C["End"]');
+    const middle = await edgeMiddle(1);
+    await page.mouse.click(middle.x, middle.y);
+    await page.locator('.meldrift-diagram-delete').click();
+    assert.equal((await state()).source, 'flowchart LR\n    A["Start"] --> B["Next"]\n    C["End"]');
+    await page.waitForFunction(() => document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]').length === 1);
+    const c = await nodeBox('C');
+    await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);
+    const button = await page.locator('.meldrift-diagram-delete').boundingBox();
+    assert.ok(button.x > c.x + c.width - 6 && button.y + button.height < c.y + 6, 'the button is not at the node corner');
+    await page.locator('.meldrift-diagram-delete').click();
+    assert.equal((await state()).source, 'flowchart LR\n    A["Start"] --> B["Next"]');
+    assert.equal(await page.locator('.meldrift-diagram-delete').isVisible(), false);
+  });
+
+  await check('a palette shape goes after the caret line with its text selected, and is drawn', async () => {
+    await setSource('flowchart LR\n    A["Start"] --> B["End"]\n    B --> C');
+    await page.locator('.cm-line').nth(1).click();
+    const nodes = await page.locator('.meldrift-diagram-svg g.node').count();
+    await page.locator('.meldrift-diagram-shape', { hasText: /^Diamond$/ }).click();
+    assert.equal((await state()).source, 'flowchart LR\n    A["Start"] --> B["End"]\n    N1{"Text"}\n    B --> C');
+    assert.equal(await page.evaluate(() => { const { from, to } = window.diagram.editor.view.state.selection.main; return window.diagram.getSource().slice(from, to); }), 'Text');
+    await page.keyboard.type('결정');
+    await page.waitForFunction(count => document.querySelectorAll('.meldrift-diagram-svg g.node').length === count + 1, nodes);
+    assert.match((await state()).source, /N1\{"결정"\}/);
+  });
+
+  await check('a palette shape goes on the empty line the caret is on, or right after the first line', async () => {
+    await setSource('flowchart LR\n    A --> B\n\n    B --> C');
+    await page.locator('.cm-line').nth(2).click();
+    await page.locator('.meldrift-diagram-shape', { hasText: /^Rectangle$/ }).click();
+    assert.equal((await state()).source, 'flowchart LR\n    A --> B\n    N1["Text"]\n    B --> C');
+    await page.locator('.cm-line').nth(0).click();
+    await page.keyboard.press('End');
+    await page.locator('.meldrift-diagram-shape', { hasText: /^Circle$/ }).click();
+    assert.equal((await state()).source, 'flowchart LR\n    N2(("Text"))\n    A --> B\n    N1["Text"]\n    B --> C');
+  });
+
+  await check('an arrow button joins two existing objects, and is disabled until there are two', async () => {
+    await setSource('sequenceDiagram\n    participant A as User');
+    const message = page.locator('.meldrift-diagram-shape', { hasText: /^Message$/ });
+    await page.waitForFunction(() => document.querySelector('.meldrift-diagram-svg svg[aria-roledescription="sequence"]'));
+    assert.equal(await message.isDisabled(), true);
+    await setSource('sequenceDiagram\n    participant A as User\n    participant B as System');
+    await page.waitForFunction(() => [...document.querySelectorAll('.meldrift-diagram-shape')].some(button => button.textContent === 'Message' && !button.disabled));
+    await page.locator('.cm-line').nth(2).click();
+    await page.keyboard.press('End');
+    await message.click();
+    assert.equal((await state()).source, 'sequenceDiagram\n    participant A as User\n    participant B as System\n    A->>B: Text');
+  });
+
+  await check('State start and end follow the caret: one pair at the top and one in each composite state', async () => {
+    await setSource('stateDiagram-v2\n    [*] --> Idle\n    Idle --> [*]\n    state Busy {\n        Work\n    }');
+    await page.waitForFunction(() => document.querySelector('.meldrift-diagram-svg svg[aria-roledescription="stateDiagram"]'));
+    const button = label => page.locator('.meldrift-diagram-shape', { hasText: new RegExp(`^${label}$`) });
+    assert.equal(await button('Transition').count(), 0);
+    await page.locator('.cm-line').nth(2).click();
+    await page.keyboard.press('End');
+    assert.equal(await button('Start').isDisabled(), true);
+    assert.equal(await button('End').isDisabled(), true);
+    // Inside the composite state.
+    await page.locator('.cm-line').nth(4).click();
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => [...document.querySelectorAll('.meldrift-diagram-shape')].some(b => b.textContent === 'Start' && !b.disabled));
+    assert.equal(await button('End').isDisabled(), true);
+    await button('Start').click();
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => [...document.querySelectorAll('.meldrift-diagram-shape')].some(b => b.textContent === 'End' && !b.disabled));
+    await button('End').click();
+    assert.equal((await state()).source, 'stateDiagram-v2\n    [*] --> Idle\n    Idle --> [*]\n    state Busy {\n        Work\n        [*]\n        Work --> [*]\n    }');
+    await page.waitForFunction(() => !window.diagram.renderer.getError() && document.querySelectorAll('.meldrift-diagram-svg g.node').length >= 6);
+    assert.equal(await button('Start').isDisabled(), true);
+    assert.equal(await button('End').isDisabled(), true);
+  });
+
+  await check('autocompletion offers flowchart shapes next to the caret', async () => {
+    await setSource('flowchart LR\n    A["Start"]');
+    await page.locator('.cm-line').nth(1).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Next');
+    const tooltip = page.locator('.cm-tooltip-autocomplete');
+    await tooltip.waitFor();
+    const caret = await page.locator('.cm-line').nth(2).boundingBox();
+    const box = await tooltip.boundingBox();
+    assert.ok(Math.abs(box.y - (caret.y + caret.height)) < 40 && box.x >= caret.x - 20 && box.x < caret.x + caret.width, `tooltip at ${box.x},${box.y}, line at ${caret.x},${caret.y}`);
+    assert.ok(await tooltip.getByText('Next["Text"]').count());
+    // Enter takes the first offered shape, as in the Meldrift card.
+    const first = await tooltip.locator('li[aria-selected] .cm-completionLabel').textContent();
+    await page.keyboard.press('Enter');
+    assert.ok((await state()).source.endsWith(`\n    ${first}`), `${first} not inserted`);
+    assert.match(first, /^Next\W/);
+  });
+
+  await check('choosing a diagram type loads its template and palette; the hand drawn look toggles', async () => {
+    await page.locator('select.meldrift-diagram-type').selectOption('sequence');
+    await page.waitForFunction(() => window.diagram.getSource().startsWith('sequenceDiagram') && document.querySelector('.meldrift-diagram-svg svg[aria-roledescription="sequence"]'));
+    assert.ok(await page.locator('.meldrift-diagram-shape', { hasText: /^Actor$/ }).count());
+    await page.locator('.meldrift-diagram-hand-drawn').click();
+    assert.equal(await page.locator('.meldrift-diagram-hand-drawn').getAttribute('aria-pressed'), 'true');
+    assert.match((await state()).source, /^%%\{init: \{"look": "handDrawn"\}\}%%\nsequenceDiagram/);
+    await page.waitForFunction(() => !window.diagram.renderer.getError() && window.diagram.renderer.getSvg());
+  });
+
+  await check('the divider resizes the panes, and the panes can stack', async () => {
+    const divider = page.locator('.meldrift-diagram-divider');
+    const box = await divider.boundingBox();
+    const editorBefore = await page.locator('.meldrift-diagram-editor').boundingBox();
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 150, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const editorAfter = await page.locator('.meldrift-diagram-editor').boundingBox();
+    assert.ok(Math.abs(editorAfter.width - (editorBefore.width - 153)) < 6, `${editorBefore.width} -> ${editorAfter.width}`);
+    await page.click('#direction');
+    const editor = await page.locator('.meldrift-diagram-editor').boundingBox();
+    const drawing = await page.locator('.meldrift-diagram-renderer').boundingBox();
+    assert.ok(editor.y + editor.height <= drawing.y + 1, 'editor is not above the drawing');
+    await page.click('#direction');
+  });
+
+  await check('no page errors', async () => assert.deepEqual(errors, []));
+  await browser.close();
+}
+
+server.kill();
+console.log(results.join('\n'));

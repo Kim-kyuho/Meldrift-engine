@@ -1,0 +1,84 @@
+/*
+ * Default styles for @meldrift/diagram-engine.
+ *
+ * The editor, the drawing and the split view each fill their container. The
+ * look follows the Meldrift Mermaid card; override the custom properties on
+ * :root or on any parent element.
+ */
+
+:where(:root) {
+  --meldrift-diagram-text: #171717;
+  --meldrift-diagram-muted: #737373;
+  --meldrift-diagram-border: #e5e5e5;
+  --meldrift-diagram-editor-background: #fafafa;
+  --meldrift-diagram-editor-font-size: 16px;
+  --meldrift-diagram-background: #fff;
+  --meldrift-diagram-palette-background: #fafafa;
+  --meldrift-diagram-accent: #0ea5e9;
+  --meldrift-diagram-error-background: #fff1f2;
+  --meldrift-diagram-error: #be123c;
+}
+
+.meldrift-diagram-editor, .meldrift-diagram-renderer, .meldrift-diagram-split { box-sizing: border-box; height: 100%; min-width: 0; min-height: 0; color: var(--meldrift-diagram-text); }
+.meldrift-diagram-editor *, .meldrift-diagram-renderer *, .meldrift-diagram-split * { box-sizing: border-box; }
+
+/* Editor */
+
+.meldrift-diagram-editor { display: flex; flex-direction: column; background: var(--meldrift-diagram-editor-background); }
+.meldrift-diagram-toolbar { display: flex; flex-shrink: 0; align-items: center; gap: 4px; border-bottom: 1px solid var(--meldrift-diagram-border); background: var(--meldrift-diagram-background); }
+.meldrift-diagram-type { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 0; background: transparent; color: #404040; font-family: inherit; font-size: 14px; font-weight: 600; outline: 0; }
+.meldrift-diagram-hand-drawn { display: flex; flex-shrink: 0; align-items: center; justify-content: center; width: 28px; height: 28px; margin-right: 4px; padding: 0; border: 0; border-radius: 999px; background: rgba(0, 0, 0, .06); color: var(--meldrift-diagram-muted); cursor: pointer; transition: background-color .15s, color .15s; }
+.meldrift-diagram-hand-drawn:hover { background: rgba(0, 0, 0, .12); }
+.meldrift-diagram-hand-drawn[aria-pressed="true"] { background: var(--meldrift-diagram-text); color: #fff; }
+.meldrift-diagram-code { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.meldrift-diagram-tooltips { position: fixed; top: 0; left: 0; z-index: 1000; width: 0; height: 0; overflow: visible; }
+
+/* Drawing */
+
+.meldrift-diagram-renderer { position: relative; display: flex; flex-direction: column; background: var(--meldrift-diagram-background); }
+.meldrift-diagram-canvas { display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; overflow: auto; padding: 12px; }
+.meldrift-diagram-svg { width: 100%; height: 100%; }
+.meldrift-diagram-svg svg { display: block; width: 100% !important; height: 100% !important; max-width: none !important; }
+.meldrift-diagram-empty { color: #a3a3a3; font-size: 14px; }
+.meldrift-diagram-error { width: 100%; margin: 0; padding: 12px; border-radius: 6px; background: var(--meldrift-diagram-error-background); color: var(--meldrift-diagram-error); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.meldrift-diagram-canvas:focus { outline: 0; }
+.meldrift-diagram-renderer[data-draggable] g.node { cursor: grab; touch-action: none; }
+.meldrift-diagram-renderer[data-draggable] g.node.is-dragging { cursor: grabbing; }
+
+/* Editing on the drawing: selection, connection circles, the arrow being drawn and the name input. */
+.meldrift-diagram-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.meldrift-diagram-overlay [hidden] { display: none !important; }
+.meldrift-diagram-selection { position: absolute; border: 1.5px dashed var(--meldrift-diagram-accent); border-radius: 6px; }
+.meldrift-diagram-target { border-style: solid; background: rgba(14, 165, 233, .08); }
+.meldrift-diagram-target.is-blocked { border-color: var(--meldrift-diagram-error); background: rgba(225, 29, 72, .08); }
+.meldrift-diagram-target-handle { pointer-events: none; background: var(--meldrift-diagram-accent); }
+.meldrift-diagram-handle { position: absolute; width: 12px; height: 12px; translate: -50% -50%; border: 1.5px solid var(--meldrift-diagram-accent); border-radius: 50%; background: var(--meldrift-diagram-background); cursor: crosshair; pointer-events: auto; touch-action: none; transition: scale .1s; }
+.meldrift-diagram-handle:hover { scale: 1.3; background: var(--meldrift-diagram-accent); }
+.meldrift-diagram-renderer.is-connecting, .meldrift-diagram-renderer.is-connecting * { cursor: crosshair; }
+.meldrift-diagram-renderer.is-connecting .meldrift-diagram-handle { pointer-events: none; }
+.meldrift-diagram-preview { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.meldrift-diagram-preview line { stroke: var(--meldrift-diagram-accent); stroke-width: 2; stroke-dasharray: 5 4; }
+.meldrift-diagram-delete { position: absolute; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; translate: -50% -50%; border: 0; border-radius: 50%; background: var(--meldrift-diagram-error); color: #fff; cursor: pointer; pointer-events: auto; box-shadow: 0 2px 6px rgba(0, 0, 0, .2); }
+.meldrift-diagram-input { position: absolute; height: 30px; padding: 0 8px; border: 1.5px solid var(--meldrift-diagram-accent); border-radius: 6px; background: var(--meldrift-diagram-background); color: var(--meldrift-diagram-text); font: inherit; font-size: 14px; text-align: center; outline: 0; pointer-events: auto; box-shadow: 0 4px 12px rgba(0, 0, 0, .12); }
+.meldrift-diagram-edge-hit { fill: none; stroke: transparent; stroke-width: 14px; pointer-events: stroke; cursor: pointer; }
+.meldrift-diagram-renderer path.is-selected { stroke: var(--meldrift-diagram-accent) !important; stroke-width: 2.5px !important; }
+.meldrift-diagram-palette[data-mode="arrows"] .meldrift-diagram-shape[aria-pressed="true"] { border-color: var(--meldrift-diagram-accent); background: rgba(14, 165, 233, .1); color: var(--meldrift-diagram-text); }
+
+/* Shapes below the drawing; clicking one adds it to the source. */
+.meldrift-diagram-palette { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 4px; max-height: 40%; overflow-y: auto; padding: 6px 8px; border-top: 1px solid var(--meldrift-diagram-border); background: var(--meldrift-diagram-palette-background); }
+.meldrift-diagram-palette:empty { display: none; }
+.meldrift-diagram-shape { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px solid var(--meldrift-diagram-border); border-radius: 6px; background: var(--meldrift-diagram-background); color: #404040; font-family: inherit; font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.meldrift-diagram-shape:not(:disabled):hover { border-color: var(--meldrift-diagram-accent); color: var(--meldrift-diagram-text); }
+.meldrift-diagram-shape:disabled { opacity: .4; cursor: not-allowed; }
+.meldrift-diagram-shape svg { flex-shrink: 0; }
+
+/* Split view */
+
+.meldrift-diagram-split { display: flex; overflow: hidden; }
+.meldrift-diagram-split[data-direction="vertical"] { flex-direction: column; }
+.meldrift-diagram-pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; }
+.meldrift-diagram-split > .meldrift-diagram-pane:first-child { flex-grow: 0; flex-shrink: 0; }
+.meldrift-diagram-divider { flex: 0 0 6px; background: var(--meldrift-diagram-border); cursor: col-resize; touch-action: none; transition: background-color .15s; }
+.meldrift-diagram-split[data-direction="vertical"] > .meldrift-diagram-divider { cursor: row-resize; }
+.meldrift-diagram-divider:hover, .meldrift-diagram-divider:focus-visible, .meldrift-diagram-split.is-resizing > .meldrift-diagram-divider { background: var(--meldrift-diagram-accent); outline: 0; }
+.meldrift-diagram-split.is-resizing { user-select: none; }

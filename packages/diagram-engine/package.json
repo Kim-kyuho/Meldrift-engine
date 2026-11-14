@@ -1,0 +1,69 @@
+{
+  "name": "@meldrift/diagram-engine",
+  "version": "0.1.0",
+  "description": "Mermaid diagram editor and renderer for Meldrift diagram cards, without a UI framework",
+  "license": "MIT",
+  "author": "Kyuho Kim",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kim-kyuho/Meldrift-engine.git",
+    "directory": "packages/diagram-engine"
+  },
+  "homepage": "https://github.com/Kim-kyuho/Meldrift-engine/tree/main/packages/diagram-engine#readme",
+  "bugs": {
+    "url": "https://github.com/Kim-kyuho/Meldrift-engine/issues"
+  },
+  "keywords": [
+    "mermaid",
+    "diagram",
+    "editor",
+    "codemirror",
+    "vanilla",
+    "meldrift"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./language": {
+      "types": "./dist/language.d.ts",
+      "import": "./dist/language.js"
+    },
+    "./style.css": "./style.css"
+  },
+  "files": [
+    "dist",
+    "style.css",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && npm run playground:bundle",
+    "playground:bundle": "esbuild playground/app.js --bundle --format=esm --outfile=playground/bundle.js --log-level=warning",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "playground": "npm run build && node scripts/playground-server.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
+    "@mermaid-js/mermaid-zenuml": "^1.0.1",
+    "mermaid": "^12.3.0"
+  }
+}

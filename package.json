@@ -1,12 +1,13 @@
 {
   "name": "meldrift-engine",
   "private": true,
-  "description": "Meldrift engines: @meldrift/markdown-engine and @meldrift/table-engine",
+  "description": "Meldrift engines: @meldrift/markdown-engine, @meldrift/table-engine and @meldrift/diagram-engine",
   "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/markdown-engine",
-    "packages/table-engine"
+    "packages/table-engine",
+    "packages/diagram-engine"
   ],
   "scripts": {
     "build": "npm run build --workspaces",

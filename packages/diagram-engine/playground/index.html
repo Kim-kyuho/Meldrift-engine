@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meldrift Diagram Engine</title>
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; background: #f4f4f5; color: #262626; font-family: system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; }
+    h1 { margin: 0; font-size: 18px; }
+    p { margin: 0; color: #737373; font-size: 13px; }
+    .controls { display: flex; gap: 8px; margin-left: auto; }
+    .controls button { padding: 6px 10px; border: 1px solid #d4d4d4; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+    main { flex: 1; min-height: 0; margin: 0 16px 16px; overflow: hidden; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Meldrift Diagram Engine</h1>
+    <p>노드 끌기: 이동 · 노드의 원을 끌어 다른 노드에: 화살표 · 더블클릭/Enter: 이름·주석 · 화살표 선택: 아래에서 종류 변경 · Delete: 삭제 · 아래 도형: 에디터에 추가</p>
+    <div class="controls">
+      <button type="button" id="direction">위아래로 보기</button>
+      <button type="button" id="reset">처음 예제로</button>
+    </div>
+  </header>
+  <main id="diagram"></main>
+  <script type="module" src="./bundle.js"></script>
+</body>
+</html>
