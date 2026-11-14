@@ -1,6 +1,6 @@
 {
   "name": "@meldrift/diagram-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mermaid diagram editor and renderer for Meldrift diagram cards, without a UI framework",
   "license": "MIT",
   "author": "Kyuho Kim",
