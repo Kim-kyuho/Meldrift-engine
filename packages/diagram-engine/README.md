@@ -57,10 +57,12 @@ const editor = createDiagramEditor(editorElement, {
 | 부품 | 옵션 | 메서드 |
 | --- | --- | --- |
 | `createDiagramEditor` | `value`, `onChange`, `onCursorChange`, `toolbar`(종류 선택·손그림, 기본 표시), `labels` | `getValue`, `setValue`, `insertPaletteItem`, `focus`, `destroy`, `view`(CodeMirror) |
-| `createDiagramRenderer` | `source`, `palette`(기본 표시), `draggable`(기본 켜짐), `editable`(그림에서 편집, 기본 켜짐), `onShapeSelect`, `onLayoutChange`, `onSourceChange`, `emptyText` | `setSource`, `getSource`, `setCursor`(에디터 커서 위치, 팔레트 활성 판단용), `getSvg`, `getError`, `destroy` |
+| `createDiagramRenderer` | `source`, `palette`(기본 표시), `draggable`(기본 켜짐), `editable`(그림에서 편집, 기본 켜짐), `onShapeSelect`, `onLayoutChange`, `onSourceChange`, `onExpand`(노드가 컨테이너 밖으로 나갈 때), `emptyText` | `setSource`, `getSource`, `setCursor`(에디터 커서 위치, 팔레트 활성 판단용), `getSvg`, `getError`, `destroy` |
 | `createSplitView` | `direction`, `ratio`, `minSize`, `onResize` | `first`, `second`, `setDirection`, `setRatio`, `destroy` |
 
 ## 노드 위치
+
+손그림 스타일에서도 수동 배치·노드 드래그·연결선 갱신을 지원합니다. 일반·손그림 스타일을 전환해도 저장된 노드 offset은 유지됩니다.
 
 노드를 끌어 옮기면 소스 끝에 주석 한 줄로 저장됩니다. Mermaid는 주석을 무시하므로 다른 Mermaid 도구에서도 그대로 그려집니다.
 
@@ -73,7 +75,31 @@ flowchart LR
 - 값은 Mermaid가 놓은 자리에서 옮긴 거리입니다. 처음 배치는 Mermaid 기본 배치를 따릅니다.
 - 드래그는 연결선이 있는 그래프형에서만 됩니다: Flowchart, Swimlanes, State, Class, ER, Requirement.
 - 위치만 바뀔 때는 다시 그리지 않고 노드와 선만 옮깁니다.
-- `readLayout(source)`, `writeLayout(source, offsets)`로 직접 읽고 쓸 수 있습니다.
+- `readLayout(source)`, `writeLayout(source, offsets, view?)`로 직접 읽고 쓸 수 있습니다.
+- 컨테이너가 CSS `transform: scale()`로 확대·축소돼 있어도(줌된 보드 등) 선택 표시·연결 원·입력칸이 노드 위에 맞게 놓입니다.
+
+### 컨테이너 밖으로 옮긴 노드 (`onExpand`)
+
+`onExpand`가 없으면 컨테이너 밖으로 옮긴 노드는 잘립니다. `onExpand`를 주면 그림을 넓혀 그 노드를 담고, 그림 크기를 그대로 두려면 컨테이너가 각 방향으로 몇 CSS px 더 커져야 하는지 알려 줍니다.
+
+```ts
+createDiagramRenderer(element, {
+  onExpand: ({ left, top, right, bottom }) => {
+    // 같은 이벤트 안에서 바로 키워야 드래그 중 그림이 튀지 않습니다(React는 flushSync).
+    card.x -= left; card.y -= top;
+    card.width += left + right; card.height += top + bottom;
+  },
+});
+```
+
+- 컨테이너에 보이는 영역(viewBox 둘레 여백 포함)을 벗어날 때만 요청합니다. 여백 안에서 옮기면 화면은 그대로입니다.
+- 드래그 중에는 넓히기만 하고 좁히지 않습니다. 노드를 되돌려도 그림 크기가 바뀌지 않습니다.
+- 공간을 만들지 않으면 그림이 작아지고, 끄는 노드는 계속 포인터를 따라갑니다.
+- 넓힌 viewBox는 위치 주석에 함께 저장되어 다시 그려도(새로고침, 읽기 전용 렌더러) 같은 모습입니다. Mermaid id에는 `@`가 들어갈 수 없어 겹치지 않습니다.
+
+```
+%% meldrift-layout: {"B":[277,-181],"@view":[3.1,-177.1,638,344.3]}
+```
 
 ## 그림에서 편집 (Flowchart·Swimlanes)
 

@@ -1,7 +1,7 @@
 import mermaid from 'mermaid';
 import zenuml from '@mermaid-js/mermaid-zenuml';
 import { detectMermaidDiagramType, mermaidDraggableTypes, type MermaidDiagramType } from './language.js';
-import { readLayout, writeLayout, type NodeOffsets } from './layout.js';
+import { readLayout, writeLayout, type LayoutView, type NodeOffsets } from './layout.js';
 import { decodePoints, elbowRoute, roundedPath, routeMiddle, shiftPoints, type Box, type Point } from './geometry.js';
 import { canInsertPaletteItem, getMermaidPalette, paletteIcons, type PaletteItem } from './palette.js';
 import {
@@ -25,6 +25,14 @@ export interface DiagramRendererOptions {
   onShapeSelect?: (item: PaletteItem) => void;
   /** Nodes were moved: the source with the new layout comment. */
   onLayoutChange?: (source: string) => void;
+  /**
+   * Widen the drawing when a node is moved out of the container, and ask for
+   * room: how many CSS pixels the container needs on each side to keep the
+   * drawing the same size. Without that room the drawing gets smaller instead.
+   * The widened view box is saved with the layout. Without this option nodes
+   * moved out of the container are cut off.
+   */
+  onExpand?: (grow: Box) => void;
   /** The drawing was edited (renamed, annotated, connected or an arrow changed); it is drawn again. */
   onSourceChange?: (source: string) => void;
   emptyText?: string;
@@ -81,6 +89,8 @@ interface DragNode {
   id: string;
   element: SVGGElement;
   base: string;
+  background: SVGGElement | null;
+  backgroundBase: string;
 }
 
 interface DragEdge {
@@ -151,6 +161,10 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   let svg = '';
   let error = '';
   let offsets: NodeOffsets = {};
+  // Mermaid's own view box, the one saved with the layout when nodes were moved out, and the one drawn.
+  let baseView: Box | null = null;
+  let savedView: Box | null = null;
+  let view: Box | null = null;
   let ticket = 0;
   let paletteKey = '';
   let type: MermaidDiagramType = 'flowchart';
@@ -222,10 +236,16 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   /** Find which nodes an edge connects, from where its ends are on screen. */
   function connectEdges(svgElement: SVGSVGElement, renderId: string) {
     nodes = new Map();
-    for (const element of Array.from(svgElement.querySelectorAll<SVGGElement>('g.node'))) {
+    const elements = Array.from(svgElement.querySelectorAll<SVGGElement>('g.node, g.rough-node'));
+    const byId = new Map(elements.map(element => [element.id, element]));
+    for (const element of elements) {
+      // Hand-drawn ER entities have a separate background that follows the same node.
+      if (element.id.endsWith('-background') && byId.has(element.id.slice(0, -'-background'.length))) continue;
       const id = nodeId(element, renderId);
       if (!id || nodes.has(id)) continue;
-      nodes.set(id, { id, element, base: element.getAttribute('transform') || '' });
+      const background = byId.get(`${element.id}-background`) ?? null;
+      nodes.set(id, { id, element, base: element.getAttribute('transform') || '',
+        background, backgroundBase: background?.getAttribute('transform') || '' });
     }
     const boxes = [...nodes.values()].map(node => ({ node, box: node.element.getBoundingClientRect() }));
     const nodeAt = (path: SVGPathElement, point: Point): DragNode | null => {
@@ -290,7 +310,9 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     const shift = (node: DragNode | null): [number, number] => (node && offsets[node.id]) || [0, 0];
     for (const node of nodes.values()) {
       const [x, y] = shift(node);
-      node.element.setAttribute('transform', x || y ? `translate(${x}, ${y}) ${node.base}`.trim() : node.base);
+      const translate = x || y ? `translate(${x}, ${y}) ` : '';
+      node.element.setAttribute('transform', `${translate}${node.base}`.trim());
+      node.background?.setAttribute('transform', `${translate}${node.backgroundBase}`.trim());
     }
     for (const edge of edges) {
       const start = shift(edge.from), end = edge.from === edge.to ? start : shift(edge.to);
@@ -318,6 +340,85 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     }
   }
 
+  const viewMargin = 8;
+
+  function drawnSvg() {
+    return canvas.querySelector<SVGSVGElement>('.meldrift-diagram-svg > svg');
+  }
+
+  function setView(element: SVGSVGElement, next: Box) {
+    view = next;
+    element.setAttribute('viewBox', `${next.left} ${next.top} ${next.right - next.left} ${next.bottom - next.top}`);
+  }
+
+  /** A view box widened to hold every node where it was moved; less than half a unit is not worth it. */
+  function viewWithNodes(element: SVGSVGElement, from: Box): Box {
+    let content: DOMRect;
+    try { content = element.getBBox(); } catch { return from; }
+    // Not laid out, as in a detached container.
+    if (!content.width && !content.height) return from;
+    const left = content.x - viewMargin, top = content.y - viewMargin;
+    const right = content.x + content.width + viewMargin, bottom = content.y + content.height + viewMargin;
+    return {
+      left: left < from.left - 0.5 ? left : from.left,
+      top: top < from.top - 0.5 ? top : from.top,
+      right: right > from.right + 0.5 ? right : from.right,
+      bottom: bottom > from.bottom + 0.5 ? bottom : from.bottom,
+    };
+  }
+
+  /** What the container shows of the drawing: the view box and the room around it, and its scale. */
+  function shownView(holder: HTMLElement, from: Box) {
+    const scale = Math.min(holder.clientWidth / (from.right - from.left), holder.clientHeight / (from.bottom - from.top));
+    const halfWidth = holder.clientWidth / scale / 2, halfHeight = holder.clientHeight / scale / 2;
+    const x = (from.left + from.right) / 2, y = (from.top + from.bottom) / 2;
+    return { scale, box: { left: x - halfWidth, top: y - halfHeight, right: x + halfWidth, bottom: y + halfHeight } };
+  }
+
+  const toLayoutView = (box: Box): LayoutView => [box.left, box.top, box.right - box.left, box.bottom - box.top];
+  const fromLayoutView = ([x, y, width, height]: LayoutView): Box => ({ left: x, top: y, right: x + width, bottom: y + height });
+
+  /** The view box when drawn: Mermaid's, with the saved one when nodes were moved out. */
+  function fitView() {
+    const element = drawnSvg();
+    view = baseView;
+    if (!element || !baseView || !savedView) return;
+    setView(element, {
+      left: Math.min(baseView.left, savedView.left),
+      top: Math.min(baseView.top, savedView.top),
+      right: Math.max(baseView.right, savedView.right),
+      bottom: Math.max(baseView.bottom, savedView.bottom),
+    });
+  }
+
+  /**
+   * When a node is past the view box, draw what the container shows and that
+   * node, and ask for room for the part outside the container. What the
+   * container shows has the container's shape, so drawing it changes nothing
+   * on screen. It never narrows, so moving a node back does not resize the
+   * drawing. Returns whether room was asked for.
+   */
+  function expandView() {
+    const element = drawnSvg();
+    const holder = element?.parentElement;
+    if (!options.onExpand || !element || !holder || !view || !holder.clientWidth || !holder.clientHeight) return false;
+    const held = viewWithNodes(element, view);
+    if (held.left === view.left && held.top === view.top && held.right === view.right && held.bottom === view.bottom) return false;
+    const { scale, box: shown } = shownView(holder, view);
+    const next = viewWithNodes(element, shown);
+    setView(element, next);
+    savedView = next;
+    const grow = {
+      left: (shown.left - next.left) * scale,
+      top: (shown.top - next.top) * scale,
+      right: (next.right - shown.right) * scale,
+      bottom: (next.bottom - shown.bottom) * scale,
+    };
+    if (!grow.left && !grow.top && !grow.right && !grow.bottom) return false;
+    options.onExpand(grow);
+    return true;
+  }
+
   /** A point in one element's coordinates, in another's. */
   function convert(from: SVGGraphicsElement, to: SVGGraphicsElement, point: Point): Point | null {
     const source = from.getScreenCTM(), target = to.getScreenCTM?.();
@@ -334,10 +435,22 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
   }
 
+  /**
+   * A screen point in the overlay's CSS pixels. When a parent is scaled with a
+   * CSS transform, such as a zoomed board, screen pixels are not CSS pixels.
+   */
+  function toOverlay(x: number, y: number): Point {
+    const outer = root.getBoundingClientRect();
+    const scaleX = root.offsetWidth ? outer.width / root.offsetWidth : 1;
+    const scaleY = root.offsetHeight ? outer.height / root.offsetHeight : 1;
+    return { x: (x - outer.left) / scaleX, y: (y - outer.top) / scaleY };
+  }
+
   /** An element's box relative to the renderer, where the overlay draws. */
   function boxOf(element: Element) {
-    const outer = root.getBoundingClientRect(), box = element.getBoundingClientRect();
-    return { left: box.left - outer.left, top: box.top - outer.top, width: box.width, height: box.height };
+    const box = element.getBoundingClientRect();
+    const start = toOverlay(box.left, box.top), end = toOverlay(box.right, box.bottom);
+    return { left: start.x, top: start.y, width: end.x - start.x, height: end.y - start.y };
   }
 
   function place(element: HTMLElement, box: { left: number; top: number; width: number; height: number } | null, pad = 0) {
@@ -361,8 +474,8 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       const matrix = edge?.path.getScreenCTM();
       if (edge && matrix) {
         const middle = edge.path.getPointAtLength(edge.path.getTotalLength() / 2).matrixTransform(matrix);
-        const outer = root.getBoundingClientRect();
-        corner = { x: middle.x - outer.left + 14, y: middle.y - outer.top - 14 };
+        const at = toOverlay(middle.x, middle.y);
+        corner = { x: at.x + 14, y: at.y - 14 };
       }
     }
     deleteButton.hidden = !corner;
@@ -408,12 +521,12 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       return;
     }
     const { [current.id]: _removed, ...rest } = offsets;
-    edit(writeLayout(deleteFlowchartNode(source, current.id), rest));
+    edit(writeLayout(deleteFlowchartNode(source, current.id), rest, savedView ? toLayoutView(savedView) : undefined));
   }
 
   function nodeOf(target: EventTarget | null): DragNode | null {
-    const element = (target as Element | null)?.closest?.('g.node');
-    return element ? [...nodes.values()].find(item => item.element === element) ?? null : null;
+    const element = (target as Element | null)?.closest?.('g.node, g.rough-node');
+    return element ? [...nodes.values()].find(item => item.element === element || item.background === element) ?? null : null;
   }
 
   function edgeOf(target: EventTarget | null): DragEdge | null {
@@ -442,8 +555,8 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       else {
         const length = edge.path.getTotalLength();
         const middle = edge.path.getPointAtLength(length / 2).matrixTransform(edge.path.getScreenCTM()!);
-        const outer = root.getBoundingClientRect();
-        box = { left: middle.x - outer.left, top: middle.y - outer.top, width: 0, height: 0 };
+        const at = toOverlay(middle.x, middle.y);
+        box = { left: at.x, top: at.y, width: 0, height: 0 };
       }
     }
     const field = doc.createElement('input');
@@ -504,13 +617,12 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       return;
     }
     const parent = node.element.parentNode as SVGGraphicsElement | null;
-    const matrix = parent?.getScreenCTM?.();
-    const draggable = options.draggable !== false && !!matrix;
+    const draggable = options.draggable !== false && !!parent?.getScreenCTM?.();
     if (!draggable && !editable()) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
-    const inverse = matrix?.inverse();
-    const toLocal = (e: PointerEvent) => new DOMPoint(e.clientX, e.clientY).matrixTransform(inverse);
+    // Read each time: the drawing can be widened, and its scale change, during the drag.
+    const toLocal = (e: PointerEvent) => new DOMPoint(e.clientX, e.clientY).matrixTransform(parent!.getScreenCTM()!.inverse());
     const start = draggable ? toLocal(event) : null;
     const [x0, y0] = offsets[node.id] || [0, 0];
     let moved = false;
@@ -521,9 +633,13 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       if (!moved) try { canvas.setPointerCapture(event.pointerId); } catch { /* not every pointer can be captured */ }
       moved = true;
       node.element.classList.add('is-dragging');
-      const point = toLocal(e);
-      offsets = { ...offsets, [node.id]: [x0 + point.x - start.x, y0 + point.y - start.y] };
-      applyOffsets();
+      // Widening the drawing can change its scale when the host makes no room, so place the node again.
+      for (let pass = 0; pass < 4; pass++) {
+        const point = toLocal(e);
+        offsets = { ...offsets, [node.id]: [x0 + point.x - start.x, y0 + point.y - start.y] };
+        applyOffsets();
+        if (!expandView()) break;
+      }
       refreshOverlay();
     }, () => {
       node.element.classList.remove('is-dragging');
@@ -532,7 +648,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
         if (editable()) select({ kind: 'node', id: node.id });
         return;
       }
-      source = writeLayout(source, offsets);
+      source = writeLayout(source, offsets, savedView ? toLayoutView(savedView) : undefined);
       options.onLayoutChange?.(source);
     });
   }
@@ -546,7 +662,6 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     connecting = from;
     root.classList.add('is-connecting');
     const handle = event.currentTarget as HTMLElement;
-    const outer = root.getBoundingClientRect();
     const x1 = parseFloat(handle.style.left), y1 = parseFloat(handle.style.top);
     previewLine.setAttribute('x1', String(x1));
     previewLine.setAttribute('y1', String(y1));
@@ -556,8 +671,9 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     let target: DragNode | null = null;
     let blocked = false;
     trackPointer(event, e => {
-      previewLine.setAttribute('x2', String(e.clientX - outer.left));
-      previewLine.setAttribute('y2', String(e.clientY - outer.top));
+      const pointer = toOverlay(e.clientX, e.clientY);
+      previewLine.setAttribute('x2', String(pointer.x));
+      previewLine.setAttribute('y2', String(pointer.y));
       // The node under the pointer, or whose circles it is on.
       target = null;
       let area = Infinity;
@@ -645,9 +761,14 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       // Saved positions apply even where nodes cannot be dragged, such as a read-only view.
       const movable = mermaidDraggableTypes.has(type) && !!element;
       root.toggleAttribute('data-draggable', movable && options.draggable !== false);
+      const viewBox = element?.viewBox.baseVal;
+      baseView = viewBox && viewBox.width ? { left: viewBox.x, top: viewBox.y, right: viewBox.x + viewBox.width, bottom: viewBox.y + viewBox.height } : null;
+      fitView();
       if (movable) {
         connectEdges(element!, id);
         applyOffsets();
+        // A new layout by Mermaid can put a moved node out of the container.
+        expandView();
       }
       // Keep the selection when what was selected is still there.
       hovered = null;
@@ -694,8 +815,11 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     source = next;
     const layout = readLayout(next);
     offsets = layout.offsets;
+    savedView = layout.view ? fromLayoutView(layout.view) : null;
     if (layout.body === renderedBody && svg) {
       applyOffsets();
+      fitView();
+      expandView();
       refreshOverlay();
       return;
     }

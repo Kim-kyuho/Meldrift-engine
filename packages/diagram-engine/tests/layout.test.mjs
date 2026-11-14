@@ -21,6 +21,16 @@ test('a layout comment anywhere is read, and a broken one is ignored', () => {
   assert.deepEqual(readLayout(source), { body: source, offsets: {} });
 });
 
+test('a widened view box is saved with the offsets, rounded outward, and read back', () => {
+  const saved = writeLayout(source, { A: [12, -8] }, [-8.44, -20.25, 300.13, 99.51]);
+  assert.equal(saved, 'flowchart LR\n    A --> B\n%% meldrift-layout: {"A":[12,-8],"@view":[-8.5,-20.3,300.2,99.6]}');
+  assert.deepEqual(readLayout(saved), { body: source, offsets: { A: [12, -8] }, view: [-8.5, -20.3, 300.2, 99.6] });
+  // A view box is kept without offsets, and a broken one is ignored.
+  assert.equal(writeLayout(source, {}, [0, 0, 10, 10]), 'flowchart LR\n    A --> B\n%% meldrift-layout: {"@view":[0,0,10,10]}');
+  assert.deepEqual(readLayout('flowchart LR\n%% meldrift-layout: {"@view":[0,0,0,10],"A":[1,2]}'), { body: 'flowchart LR', offsets: { A: [1, 2] } });
+  assert.deepEqual(readLayout('flowchart LR\n%% meldrift-layout: {"@view":[1,2]}').offsets, {});
+});
+
 test('edge points are decoded from Mermaid data-points', () => {
   const encoded = Buffer.from(JSON.stringify([{ x: 0, y: 0 }, { x: 10, y: 0 }])).toString('base64');
   assert.deepEqual(decodePoints(encoded), [{ x: 0, y: 0 }, { x: 10, y: 0 }]);

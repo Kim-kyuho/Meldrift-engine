@@ -5,49 +5,75 @@
  *   %% meldrift-layout: {"A":[24,-8],"B":[0,40]}
  *
  * Each value is how far a node was moved from where Mermaid placed it.
+ * When nodes were moved past the drawing, the widened view box is saved as
+ * `"@view": [x, y, width, height]` so the drawing looks the same when drawn
+ * again. Mermaid ids cannot contain `@`.
  */
 export type NodeOffsets = Record<string, [number, number]>;
+
+/** A view box: x, y, width and height, as in the SVG attribute. */
+export type LayoutView = [number, number, number, number];
+
+const VIEW_KEY = '@view';
 
 export const LAYOUT_COMMENT = '%% meldrift-layout:';
 
 const layoutLine = /^[ \t]*%%[ \t]*meldrift-layout:[ \t]*(.*?)[ \t]*$/;
 
-function parseOffsets(json: string): NodeOffsets {
+function parseLayout(json: string): { offsets: NodeOffsets; view?: LayoutView } {
   try {
     const value: unknown = JSON.parse(json);
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return { offsets: {} };
     const offsets: NodeOffsets = {};
-    for (const [id, offset] of Object.entries(value)) {
-      if (Array.isArray(offset) && offset.length === 2 && offset.every(part => typeof part === 'number' && Number.isFinite(part))) {
-        offsets[id] = [offset[0], offset[1]];
+    let view: LayoutView | undefined;
+    for (const [id, entry] of Object.entries(value)) {
+      if (!Array.isArray(entry) || !entry.every(part => typeof part === 'number' && Number.isFinite(part))) continue;
+      if (id === VIEW_KEY) {
+        if (entry.length === 4 && entry[2] > 0 && entry[3] > 0) view = [entry[0], entry[1], entry[2], entry[3]];
+      } else if (entry.length === 2) {
+        offsets[id] = [entry[0], entry[1]];
       }
     }
-    return offsets;
+    return view ? { offsets, view } : { offsets };
   } catch {
-    return {};
+    return { offsets: {} };
   }
 }
 
-/** The diagram source without its layout comment, and the node offsets the comment holds. */
-export function readLayout(source: string): { body: string; offsets: NodeOffsets } {
+/** The diagram source without its layout comment, the node offsets the comment holds, and its view box if saved. */
+export function readLayout(source: string): { body: string; offsets: NodeOffsets; view?: LayoutView } {
   const lines = source.split('\n');
   let offsets: NodeOffsets = {};
+  let view: LayoutView | undefined;
   const kept = lines.filter(line => {
     const match = layoutLine.exec(line.replace(/\r$/, ''));
     if (!match) return true;
-    offsets = { ...offsets, ...parseOffsets(match[1]) };
+    const layout = parseLayout(match[1]);
+    offsets = { ...offsets, ...layout.offsets };
+    view = layout.view ?? view;
     return false;
   });
-  return { body: kept.join('\n'), offsets };
+  return view ? { body: kept.join('\n'), offsets, view } : { body: kept.join('\n'), offsets };
 }
 
-/** The source with its layout comment replaced by these offsets, or removed when there are none. */
-export function writeLayout(source: string, offsets: NodeOffsets): string {
+/**
+ * The source with its layout comment replaced by these offsets and view box,
+ * or removed when there are none. The view box is rounded outward so it still
+ * holds everything it did.
+ */
+export function writeLayout(source: string, offsets: NodeOffsets, view?: LayoutView): string {
   const { body } = readLayout(source);
-  const entries = Object.entries(offsets)
+  const layout: Record<string, number[]> = Object.fromEntries(Object.entries(offsets)
     .map(([id, [x, y]]): [string, [number, number]] => [id, [Math.round(x), Math.round(y)]])
-    .filter(([, [x, y]]) => x || y);
-  if (!entries.length) return body;
-  const line = `${LAYOUT_COMMENT} ${JSON.stringify(Object.fromEntries(entries))}`;
+    .filter(([, [x, y]]) => x || y));
+  if (view) {
+    // To a tenth, so the drawing keeps its size when drawn again.
+    const [x, y, width, height] = view;
+    const tenth = (value: number) => Math.round(value * 10) / 10;
+    const left = Math.floor(x * 10) / 10, top = Math.floor(y * 10) / 10;
+    layout[VIEW_KEY] = [tenth(left), tenth(top), tenth(Math.ceil((x + width) * 10) / 10 - left), tenth(Math.ceil((y + height) * 10) / 10 - top)];
+  }
+  if (!Object.keys(layout).length) return body;
+  const line = `${LAYOUT_COMMENT} ${JSON.stringify(layout)}`;
   return body.endsWith('\n') ? `${body}${line}` : `${body}\n${line}`;
 }

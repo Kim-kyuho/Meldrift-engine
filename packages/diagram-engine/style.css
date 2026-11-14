@@ -42,8 +42,10 @@
 .meldrift-diagram-empty { color: #a3a3a3; font-size: 14px; }
 .meldrift-diagram-error { width: 100%; margin: 0; padding: 12px; border-radius: 6px; background: var(--meldrift-diagram-error-background); color: var(--meldrift-diagram-error); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 .meldrift-diagram-canvas:focus { outline: 0; }
-.meldrift-diagram-renderer[data-draggable] g.node { cursor: grab; touch-action: none; }
-.meldrift-diagram-renderer[data-draggable] g.node.is-dragging { cursor: grabbing; }
+.meldrift-diagram-renderer[data-draggable] g.node,
+.meldrift-diagram-renderer[data-draggable] g.rough-node { cursor: grab; touch-action: none; }
+.meldrift-diagram-renderer[data-draggable] g.node.is-dragging,
+.meldrift-diagram-renderer[data-draggable] g.rough-node.is-dragging { cursor: grabbing; }
 
 /* Editing on the drawing: selection, connection circles, the arrow being drawn and the name input. */
 .meldrift-diagram-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }

@@ -56,10 +56,14 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.deepEqual(failed, []);
   });
 
-  for (const [graph, source] of Object.entries(graphs)) {
+  const graphCases = Object.entries(graphs).flatMap(([graph, source]) => [
+    [graph, source],
+    [`${graph} (hand drawn)`, `%%{init: {"look": "handDrawn", "handDrawnSeed": 42}}%%\n${source}`],
+  ]);
+  for (const [graph, source] of graphCases) {
     await check(`${graph}: a dragged node keeps its connectors and its saved position`, async () => {
       await setSource(source);
-      const node = page.locator('.meldrift-diagram-svg g.node').nth(1);
+      const node = page.locator('.meldrift-diagram-svg g.node:not([id$="-background"]), .meldrift-diagram-svg g.rough-node').nth(1);
       const edge = page.locator('.meldrift-diagram-svg path[data-edge="true"]').first();
       const before = await node.boundingBox();
       const pathBefore = await edge.getAttribute('d');
@@ -70,6 +74,11 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.mouse.up();
       const after = await node.boundingBox();
       assert.ok(Math.abs(after.x - before.x - 50) <= 2 && Math.abs(after.y - before.y - 40) <= 2, `moved ${after.x - before.x}, ${after.y - before.y}`);
+      const layersMatch = await node.evaluate(element => {
+        const background = element.ownerDocument.getElementById(`${element.id}-background`);
+        return !background || background.getAttribute('transform') === element.getAttribute('transform');
+      });
+      assert.ok(layersMatch, 'the background did not follow the node');
       assert.notEqual(await edge.getAttribute('d'), pathBefore, 'connector did not follow');
       const saved = (await state()).source;
       assert.match(saved, /\n%% meldrift-layout: \{"[^"]+":\[-?\d+,-?\d+\]\}$/);
@@ -82,6 +91,25 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(Math.abs(restored.x - after.x) <= 2 && Math.abs(restored.y - after.y) <= 2, `restored at ${restored.x - after.x}, ${restored.y - after.y}`);
     });
   }
+
+  await check('switching the hand drawn look keeps manually placed nodes in both directions', async () => {
+    await setSource('flowchart LR\n    A["Start"] --> B["End"]\n%% meldrift-layout: {"B":[64,85]}');
+    const offsets = await page.evaluate(() => window.engine.readLayout(window.diagram.getSource()).offsets);
+    for (const handDrawn of [true, false]) {
+      const previousSvg = await page.locator('.meldrift-diagram-svg > svg').getAttribute('id');
+      await page.locator('.meldrift-diagram-hand-drawn').click();
+      await page.waitForFunction(({ previousSvg, handDrawn }) => {
+        const svg = document.querySelector('.meldrift-diagram-svg > svg');
+        return svg && svg.id !== previousSvg && svg.querySelectorAll(handDrawn ? 'g.rough-node' : 'g.node').length === 2;
+      }, { previousSvg, handDrawn });
+      const placed = await page.evaluate(() => {
+        const node = document.querySelector('.meldrift-diagram-svg g[id*="-flowchart-B-"]');
+        return { offsets: window.engine.readLayout(window.diagram.getSource()).offsets, transform: node.getAttribute('transform') };
+      });
+      assert.deepEqual(placed.offsets, offsets);
+      assert.match(placed.transform, /^translate\(64, 85\) /);
+    }
+  });
 
   await check('a read-only renderer shows saved positions but does not drag', async () => {
     const moved = await page.evaluate(async () => {
@@ -105,6 +133,160 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     });
     assert.equal(moved.draggable, false);
     assert.ok(Math.abs(moved.same) < 1 && moved.shifted > 10, JSON.stringify(moved));
+  });
+
+  await check('a hand drawn read-only layout is restored without resizing the host or view box', async () => {
+    const placed = await page.evaluate(async () => {
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:300px';
+      document.body.append(host);
+      const source = '%%{init: {"look": "handDrawn", "handDrawnSeed": 42}}%%\nflowchart LR\n    A["Start"] --> B["End"]';
+      const renderer = window.engine.createDiagramRenderer(host, { source, palette: false, draggable: false, editable: false });
+      try {
+        await renderer.setSource(source);
+        const view = host.querySelector('svg').getAttribute('viewBox');
+        await renderer.setSource(`${source}\n%% meldrift-layout: {"B":[64,85]}`);
+        return {
+          transform: host.querySelector('g.rough-node[id*="-flowchart-B-"]').getAttribute('transform'),
+          before: view, after: host.querySelector('svg').getAttribute('viewBox'),
+          width: host.clientWidth, height: host.clientHeight,
+          draggable: renderer.element.hasAttribute('data-draggable'),
+        };
+      } finally {
+        renderer.destroy();
+        host.remove();
+      }
+    });
+    assert.match(placed.transform, /^translate\(64, 85\) /);
+    assert.equal(placed.after, placed.before);
+    assert.equal(placed.width, 600);
+    assert.equal(placed.height, 300);
+    assert.equal(placed.draggable, false);
+  });
+
+  await check('in a parent scaled with CSS, the selection, circles and delete button sit on the node', async () => {
+    const scale = 0.6;
+    await page.evaluate(async scale => {
+      const host = document.createElement('div');
+      host.id = 'scaled-host';
+      host.style.cssText = `position:fixed;left:40px;top:40px;width:600px;height:300px;z-index:10;background:#fff;transform:scale(${scale});transform-origin:0 0`;
+      document.body.append(host);
+      const source = 'flowchart LR\n    A["Start"] --> B["End"]';
+      window.scaled = window.engine.createDiagramRenderer(host, { source, palette: false });
+      await window.scaled.setSource(source);
+    }, scale);
+    try {
+      // WebKit's boundingBox() of an SVG group with HTML labels is larger than the drawn shape.
+      const node = await page.evaluate(() => {
+        const box = document.querySelector('#scaled-host g.node').getBoundingClientRect();
+        return { x: box.x, y: box.y, width: box.width, height: box.height };
+      });
+      await page.mouse.click(node.x + node.width / 2, node.y + node.height / 2);
+      const selection = await page.locator('#scaled-host .meldrift-diagram-selection:not(.meldrift-diagram-target)').boundingBox();
+      const pad = 4 * scale;
+      const boxes = JSON.stringify({ node, selection });
+      assert.ok(Math.abs(selection.x + pad - node.x) < 2 && Math.abs(selection.y + pad - node.y) < 2, `selection is not on the node ${boxes}`);
+      assert.ok(Math.abs(selection.width - pad * 2 - node.width) < 2 && Math.abs(selection.height - pad * 2 - node.height) < 2, `selection is not the node's size ${boxes}`);
+      const right = await page.locator('#scaled-host .meldrift-diagram-handle:not(.meldrift-diagram-target-handle)[data-side="right"]').boundingBox();
+      assert.ok(Math.abs(right.x + right.width / 2 - (node.x + node.width)) < 3, 'right circle is not on the right edge');
+      const remove = await page.locator('#scaled-host .meldrift-diagram-delete').boundingBox();
+      assert.ok(Math.abs(remove.x + remove.width / 2 - (node.x + node.width + 6 * scale)) < 3, 'delete button is not at the corner');
+    } finally {
+      await page.evaluate(() => { window.scaled.destroy(); document.getElementById('scaled-host').remove(); });
+    }
+  });
+
+  for (const scale of [1, 0.6]) {
+    await check(`a node moved out of the container widens the drawing; a host that makes room keeps it the same size, and the drawing is the same when drawn again (scale ${scale})`, async () => {
+      await page.evaluate(async scale => {
+        const host = document.createElement('div');
+        host.id = 'growing-host';
+        host.style.cssText = `position:fixed;left:200px;top:200px;width:400px;height:200px;z-index:10;background:#fff;transform:scale(${scale});transform-origin:0 0`;
+        document.body.append(host);
+        window.grows = [];
+        const source = 'flowchart LR\n    A["Start"] --> B["End"]';
+        window.growing = window.engine.createDiagramRenderer(host, {
+          source,
+          palette: false,
+          onExpand: grow => {
+            window.grows.push(grow);
+            const style = host.style;
+            style.left = `${parseFloat(style.left) - grow.left * scale}px`;
+            style.top = `${parseFloat(style.top) - grow.top * scale}px`;
+            style.width = `${parseFloat(style.width) + grow.left + grow.right}px`;
+            style.height = `${parseFloat(style.height) + grow.top + grow.bottom}px`;
+          },
+        });
+        await window.growing.setSource(source);
+      }, scale);
+      try {
+        const box = index => page.evaluate(index => {
+          const rect = document.querySelectorAll('#growing-host g.node')[index].getBoundingClientRect();
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        }, index);
+        const a = await box(0);
+        const b = await box(1);
+        const from = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+        const to = { x: from.x + 260, y: from.y - 160 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(to.x, to.y, { steps: 10 });
+        await page.mouse.up();
+        const result = await page.evaluate(() => ({ grows: window.grows, source: window.growing.getSource(), width: parseFloat(document.getElementById('growing-host').style.width) }));
+        assert.ok(result.grows.length > 0 && result.width > 400, `the host was not asked for room ${JSON.stringify(result)}`);
+        assert.ok(result.grows.every(grow => grow.left === 0 && grow.bottom === 0) && result.grows.some(grow => grow.top > 0), `room asked on the wrong side ${JSON.stringify(result.grows)}`);
+        const stayed = await box(0);
+        assert.ok(Math.abs(stayed.x - a.x) < 1.5 && Math.abs(stayed.y - a.y) < 1.5 && Math.abs(stayed.width - a.width) < 1.5, `the unmoved node moved or changed size ${JSON.stringify({ a, stayed })}`);
+        const moved = await box(1);
+        assert.ok(Math.abs(moved.x + moved.width / 2 - to.x) < 2 && Math.abs(moved.y + moved.height / 2 - to.y) < 2, 'the moved node is not under the pointer');
+        assert.match(result.source, /%% meldrift-layout: \{"B":\[-?\d+,-?\d+\],"@view":\[-?[\d.]+,-?[\d.]+,[\d.]+,[\d.]+\]\}$/);
+        // Drawn again from the saved source in the grown container, every node is where it was.
+        await page.evaluate(async source => {
+          window.growing.destroy();
+          window.growing = window.engine.createDiagramRenderer(document.getElementById('growing-host'), { source, palette: false, onExpand: grow => window.grows.push(grow) });
+          window.grows = [];
+          await window.growing.setSource(source);
+        }, result.source);
+        const again = [await box(0), await box(1)];
+        assert.ok(Math.abs(again[0].x - stayed.x) < 1.5 && Math.abs(again[0].y - stayed.y) < 1.5 && Math.abs(again[1].x - moved.x) < 1.5 && Math.abs(again[1].y - moved.y) < 1.5, `drawn again elsewhere ${JSON.stringify({ stayed, moved, again })}`);
+        assert.deepEqual(await page.evaluate(() => window.grows), [], 'drawing it again asked for room');
+      } finally {
+        await page.evaluate(() => { window.growing.destroy(); document.getElementById('growing-host').remove(); });
+      }
+    });
+  }
+
+  await check('without onExpand the view box stays as Mermaid drew it, and a node moved out follows the pointer', async () => {
+    await page.evaluate(async () => {
+      const host = document.createElement('div');
+      host.id = 'fixed-host';
+      host.style.cssText = 'position:fixed;left:200px;top:200px;width:400px;height:200px;z-index:10;background:#fff';
+      document.body.append(host);
+      const source = 'flowchart LR\n    A["Start"] --> B["End"]';
+      window.fixed = window.engine.createDiagramRenderer(host, { source, palette: false });
+      await window.fixed.setSource(source);
+    });
+    try {
+      const b = await page.evaluate(() => {
+        const rect = document.querySelectorAll('#fixed-host g.node')[1].getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const viewBox = () => page.evaluate(() => document.querySelector('#fixed-host svg').getAttribute('viewBox'));
+      const before = await viewBox();
+      await page.mouse.move(b.x, b.y);
+      await page.mouse.down();
+      await page.mouse.move(b.x + 150, b.y + 60, { steps: 10 });
+      const moved = await page.evaluate(() => {
+        const rect = document.querySelectorAll('#fixed-host g.node')[1].getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      await page.mouse.up();
+      assert.ok(Math.abs(moved.x - b.x - 150) < 2 && Math.abs(moved.y - b.y - 60) < 2, `node at ${moved.x - b.x}, ${moved.y - b.y}`);
+      assert.equal(await viewBox(), before);
+      assert.doesNotMatch(await page.evaluate(() => window.fixed.getSource()), /@view/);
+    } finally {
+      await page.evaluate(() => { window.fixed.destroy(); document.getElementById('fixed-host').remove(); });
+    }
   });
 
   await check('a sequence diagram is drawn without node dragging', async () => {
