@@ -628,13 +628,30 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     }
     return last ? [last, last.data.length] : [element, element.childNodes.length];
   }
-  function saveSelection(): [number, number] | null {
+  /**
+   * A selection as character offsets. A caret in a block without text has no
+   * offset of its own, so it is kept by the block's placeholder, which moves
+   * with the block's content when the block is replaced.
+   */
+  type SavedSelection = [number, number] & { empty?: Node };
+  function saveSelection(): SavedSelection | null {
     const range = selectionRange(true);
-    return range ? [textOffset(range.startContainer, range.startOffset), textOffset(range.endContainer, range.endOffset)] : null;
+    if (!range) return null;
+    const saved = [textOffset(range.startContainer, range.startOffset), textOffset(range.endContainer, range.endOffset)] as SavedSelection;
+    const block = editableBlock(range);
+    if (block && range.collapsed && !(block.textContent || '').replace(/\u200b/g, '')) saved.empty = block.firstChild ?? block;
+    return saved;
   }
-  function restoreSelection([start, end]: [number, number]) {
+  function restoreSelection(saved: SavedSelection) {
     const selection = doc.getSelection();
     if (!selection) return;
+    const empty = saved.empty;
+    if (empty && element.contains(empty) && empty !== element) {
+      if (empty.nodeType === 1 && !(empty as Element).matches('br')) placeCaret(empty, 0);
+      else placeCaret(empty.parentNode!, Array.prototype.indexOf.call(empty.parentNode!.childNodes, empty));
+      return;
+    }
+    const [start, end] = saved;
     const [startNode, startOffset] = textPoint(start, start !== end);
     const [endNode, endOffset] = start === end ? [startNode, startOffset] : textPoint(end, false);
     selection.setBaseAndExtent(startNode, startOffset, endNode, endOffset);
@@ -1008,6 +1025,8 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     outdent: outdentItem,
   };
   function exec(command: string, value?: string): boolean {
+    // A format chosen on purpose stays.
+    emptiedBlock = null;
     const action = commands[command];
     if (!action || !selectionRange(true)) return false;
     const before = snapshot();
@@ -1338,6 +1357,19 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     element.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
   }
 
+  /**
+   * Remove the shown syntax before a deletion, keeping a selection that ends
+   * in it: removing the node the selection ends in would make the browser
+   * delete nothing, as WebKit does with everything selected.
+   */
+  function removeDelimitersKeepingSelection() {
+    if (!element.querySelector('[data-meldrift-delimiter]')) return;
+    const range = selectionRange(true);
+    const saved = range && !range.collapsed ? saveSelection() : null;
+    removeVisibleDelimiters();
+    if (saved) restoreSelection(saved);
+  }
+
   /** The node next to a caret in one direction, without leaving its block. */
   function nodeBeside(container: Node, offset: number, backward: boolean): Node | null {
     const step = (node: Node) => backward ? node.previousSibling : node.nextSibling;
@@ -1605,17 +1637,71 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       const selection = selectionRange(true);
       const all = doc.createRange();
       all.selectNodeContents(element);
-      fullSelectionDeleted = !!selection && !selection.collapsed && input.inputType.startsWith('delete') && !!all.toString() && selection.toString() === all.toString();
+      // Browsers differ in the line breaks they report between blocks, so compare the text alone.
+      const words = (range: Range) => range.toString().replace(/[\s\u200b]/g, '');
+      fullSelectionDeleted = !!selection && !selection.collapsed && input.inputType.startsWith('delete') && !!words(all) && words(selection) === words(all);
       remember();
       // A native deletion can join blocks, and browsers rebuild the moved
       // content without the delimiter elements, leaving their text behind.
       // Remove them first; the selection change shows them again afterwards.
-      if (input.inputType.startsWith('delete') || (selection && !selection.collapsed)) removeVisibleDelimiters();
+      if (input.inputType.startsWith('delete') || (selection && !selection.collapsed)) removeDelimitersKeepingSelection();
     }
     // No browser edit follows a cancelled input.
     if (event.defaultPrevented) knownStyleWrappers = null;
   }
+  /**
+   * Deleting the last character can make browsers remove the last paragraph,
+   * leaving text to be typed outside any block. An emptied editor keeps one
+   * empty paragraph, like a new document.
+   */
+  // A block whose text was all deleted. Chrome types the next text in the
+  // format of what was deleted; text typed here starts unformatted.
+  let emptiedBlock: HTMLElement | null = null;
+  const isEmptyBlock = (block: HTMLElement) => !(block.textContent || '').replace(/\u200b/g, '') && !block.querySelector('img, input, hr');
+  function noteEmptiedBlock() {
+    const range = selectionRange();
+    const block = range && editableBlock(range);
+    emptiedBlock = block && isEmptyBlock(block) ? block : null;
+  }
+  /** Unwrap formats the browser put around the first text typed in an emptied block. */
+  function clearEmptiedBlockFormats() {
+    const block = emptiedBlock;
+    emptiedBlock = null;
+    const range = selectionRange();
+    if (!block || !range || editableBlock(range) !== block) return;
+    block.querySelectorAll(INLINE_FORMATS).forEach(format => unwrapElement(format));
+  }
+  function restoreEmptyParagraph(): boolean {
+    const blocks = Array.from(element.children).some(child => /^(P|DIV|H[1-6]|UL|OL|BLOCKQUOTE|PRE|HR|NAV|ASIDE|SECTION|TABLE)$/.test(child.tagName));
+    if (blocks || (element.textContent || '').replace(/[\u200b\s]/g, '') || element.querySelector('img, input')) return false;
+    const paragraph = doc.createElement('p');
+    paragraph.append(doc.createElement('br'));
+    element.replaceChildren(paragraph);
+    placeCaret(paragraph, 0);
+    return true;
+  }
+  /** Whether the caret is at the very start of the first paragraph, with nothing before it to delete. */
+  function atDocumentStart(): boolean {
+    const range = selectionRange();
+    const block = range && editableBlock(range);
+    if (!range || !block || !/^(P|DIV)$/.test(block.tagName) || block.parentNode !== element) return false;
+    for (let previous = block.previousSibling; previous; previous = previous.previousSibling) {
+      if (previous.nodeType !== 3 || (previous.nodeValue || '').trim()) return false;
+    }
+    const before = doc.createRange();
+    before.selectNodeContents(block);
+    before.setEnd(range.startContainer, range.startOffset);
+    // Shown syntax counts: Backspace may be deleting a delimiter.
+    return !before.toString().replace(/\u200b/g, '') && !before.cloneContents().querySelector('br, img, input, hr');
+  }
   function onInput(event: Event) {
+    if (!composing && !(event as InputEvent).isComposing) {
+      const { inputType } = event as InputEvent;
+      if (inputType.startsWith('insert')) clearEmptiedBlockFormats();
+      emptiedBlock = null;
+      if (restoreEmptyParagraph()) fullSelectionDeleted = false;
+      if (inputType.startsWith('delete')) noteEmptiedBlock();
+    }
     if (fullSelectionDeleted && !(element.textContent || '').trim() && !element.querySelector('img, hr, input')) {
       fullSelectionDeleted = false;
       const paragraph = doc.createElement('p');
@@ -1666,6 +1752,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   function onCompositionEnd() {
     composing = false;
     compositionEndedAt = Date.now();
+    clearEmptiedBlockFormats();
     removeBrowserStyleWrappers();
     clearEscapeCaretMarkers(element, false);
     const range = selectionRange();
@@ -1808,6 +1895,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       const offset = Array.prototype.indexOf.call(parent.childNodes, inline);
       inline.remove();
       placeCaret(parent, offset);
+      noteEmptiedBlock();
       notify(); return true;
     }
     let block = editableBlock(range);
@@ -2137,15 +2225,19 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       arrowEntry = { backward: event.key === 'ArrowLeft', revealed: revealedFormats() };
     }
-    if ((event.key === 'Backspace' || event.key === 'Delete') && deletionJoinsBlocks(event.key === 'Backspace')) {
+    if ((event.key === 'Backspace' || event.key === 'Delete') && (deletionJoinsBlocks(event.key === 'Backspace') || (!selectionRange() && selectionRange(true)))) {
       // WebKit fixes the deletion before beforeinput, so clean up here.
-      removeVisibleDelimiters();
+      removeDelimitersKeepingSelection();
     }
     if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && (insertQuoteOrCodeLine() || insertUnformattedBreak())) {
       event.preventDefault();
       return;
     }
     if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (removeSoftLineAtCaret() || exitEmptyFormatting())) {
+      event.preventDefault(); return;
+    }
+    // Nothing is before the start of the first paragraph; browsers would delete the paragraph itself.
+    if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && atDocumentStart()) {
       event.preventDefault(); return;
     }
     const range = selectionRange();
