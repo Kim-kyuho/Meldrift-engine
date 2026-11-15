@@ -361,14 +361,21 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.waitForFunction(count => document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]').length === count + 1, edges);
   });
 
-  await check('nodes already connected cannot be connected again, in either direction', async () => {
+  await check('the same arrow cannot be drawn twice, but the way back can', async () => {
     const before = (await state()).source;
-    await connect('B', 'A', false);
+    await connect('A', 'B', false);
     assert.equal(await page.locator('.meldrift-diagram-target.is-blocked').isVisible(), true);
     assert.equal(await page.locator('.meldrift-diagram-target-handle:visible').count(), 0);
     await page.mouse.up();
-    await connect('C', 'B');
+    await connect('B', 'C');
     assert.equal((await state()).source, before);
+    // B --> A goes back along A --> B.
+    await connect('B', 'A', false);
+    assert.equal(await page.locator('.meldrift-diagram-target.is-blocked').count(), 0);
+    assert.equal(await page.locator('.meldrift-diagram-target-handle:visible').count(), 4);
+    await page.mouse.up();
+    assert.match((await state()).source, /\n {4}B --> A$/);
+    await page.waitForFunction(() => document.querySelectorAll('.meldrift-diagram-svg path[data-edge="true"]').length === 3);
   });
 
   await check('a moved node\'s arrows turn at right angles', async () => {

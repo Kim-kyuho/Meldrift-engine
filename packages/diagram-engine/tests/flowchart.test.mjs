@@ -66,12 +66,15 @@ test('a new arrow goes after the last statement and before the layout comment', 
   assert.equal(addFlowchartEdge('flowchart TD', 'A', 'B'), 'flowchart TD\n    A --> B');
 });
 
-import { deleteFlowchartEdge, deleteFlowchartNode, hasFlowchartEdgeBetween } from '../dist/flowchart.js';
+import { deleteFlowchartEdge, deleteFlowchartNode, hasFlowchartEdge, hasFlowchartEdgeBetween } from '../dist/flowchart.js';
 
 test('two nodes are connected once, in either direction', () => {
   assert.equal(hasFlowchartEdgeBetween(source, 'A', 'B'), true);
   assert.equal(hasFlowchartEdgeBetween(source, 'B', 'A'), true);
   assert.equal(hasFlowchartEdgeBetween(source, 'A', 'C'), false);
+  // In one direction only: an arrow back is a different arrow.
+  assert.equal(hasFlowchartEdge(source, 'A', 'B'), true);
+  assert.equal(hasFlowchartEdge(source, 'B', 'A'), false);
 });
 
 test('deleting an arrow keeps both nodes and their labels', () => {

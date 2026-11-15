@@ -5,7 +5,7 @@ import { readLayout, writeLayout, type LayoutView, type NodeOffsets } from './la
 import { decodePoints, elbowRoute, roundedPath, routeMiddle, shiftPoints, type Box, type Point } from './geometry.js';
 import { canInsertPaletteItem, getMermaidPalette, paletteIcons, type PaletteItem } from './palette.js';
 import {
-  addFlowchartEdge, deleteFlowchartEdge, deleteFlowchartNode, findFlowchartEdge, flowchartArrowTypes, hasFlowchartEdgeBetween,
+  addFlowchartEdge, deleteFlowchartEdge, deleteFlowchartNode, findFlowchartEdge, flowchartArrowTypes, hasFlowchartEdge,
   mermaidConnectableTypes, renameFlowchartNode, setFlowchartEdgeLabel, setFlowchartEdgeType, type FlowEdgeRef,
 } from './flowchart.js';
 
@@ -684,8 +684,8 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
         if (e.clientX < box.left - near || e.clientX > box.right + near || e.clientY < box.top - near || e.clientY > box.bottom + near) continue;
         if (box.width * box.height < area) { target = node; area = box.width * box.height; }
       }
-      // Two nodes are connected once, in either direction.
-      blocked = !!target && hasFlowchartEdgeBetween(source, from.id, target.id);
+      // An arrow is not drawn twice in the same direction; the way back is a new arrow.
+      blocked = !!target && hasFlowchartEdge(source, from.id, target.id);
       const box = target ? boxOf(target.element) : null;
       place(targetBox, box, 4);
       targetBox.classList.toggle('is-blocked', blocked);

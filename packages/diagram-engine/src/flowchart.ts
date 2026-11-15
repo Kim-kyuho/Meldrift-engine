@@ -239,6 +239,11 @@ function replaceStatements(source: string, changes: Array<{ statement: FlowState
   return next;
 }
 
+/** Whether there is already an arrow from one node to another, in that direction. */
+export function hasFlowchartEdge(source: string, from: string, to: string): boolean {
+  return parseFlowchart(source).edges.some(edge => edge.from === from && edge.to === to);
+}
+
 /** Whether two nodes are already connected, in either direction. */
 export function hasFlowchartEdgeBetween(source: string, a: string, b: string): boolean {
   return parseFlowchart(source).edges.some(edge => (edge.from === a && edge.to === b) || (edge.from === b && edge.to === a));

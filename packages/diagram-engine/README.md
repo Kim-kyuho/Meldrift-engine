@@ -107,7 +107,7 @@ createDiagramRenderer(element, {
 | --- | --- |
 | 선택 | 노드나 화살표를 클릭. 빈 곳을 클릭하거나 Esc로 해제 |
 | 화살표 연결 | 노드에 마우스를 올리거나 선택하면 상하좌우에 원이 나옴. 원을 끌면 대상 노드에도 원이 나오고, 그 원이나 노드 위에 놓으면 `A --> B` 추가 |
-| 중복 연결 | 이미 연결된 두 노드는 방향과 상관없이 다시 연결되지 않음 (A→B가 있으면 B→A도 불가). 대상이 빨갛게 표시됨 |
+| 중복 연결 | 같은 방향의 화살표는 두 번 만들 수 없음 (A→B가 있으면 A→B는 불가, 되돌아가는 B→A는 가능). 막힐 때는 대상이 빨갛게 표시됨 |
 | 노드 이름 | 더블클릭, 또는 선택 후 Enter. 입력칸에서 Enter 완료, Esc 취소 |
 | 화살표 주석 | 화살표를 더블클릭, 또는 선택 후 Enter (`A -->\|주석\| B`) |
 | 화살표 종류 | 화살표를 선택하면 아래 팔레트에 화살표 종류만 나옴. 누르면 바뀜 (주석은 유지) |
@@ -115,7 +115,7 @@ createDiagramRenderer(element, {
 
 - 평소 팔레트에는 도형만 나오고, 화살표는 원을 끌어서 만듭니다.
 - 노드를 옮기면 그 노드의 화살표는 엑셀 꺾인 연결선처럼 마주 보는 변 사이를 직각으로 잇습니다. 옮기지 않은 노드끼리의 화살표는 Mermaid 경로를 그대로 쓰며, 장애물을 피해 돌아가지는 않습니다.
-- 소스 수정 함수는 DOM 없이도 쓸 수 있습니다: `renameFlowchartNode`, `addFlowchartEdge`, `setFlowchartEdgeLabel`, `setFlowchartEdgeType`, `deleteFlowchartEdge`, `deleteFlowchartNode`, `hasFlowchartEdgeBetween`.
+- 소스 수정 함수는 DOM 없이도 쓸 수 있습니다: `renameFlowchartNode`, `addFlowchartEdge`, `setFlowchartEdgeLabel`, `setFlowchartEdgeType`, `deleteFlowchartEdge`, `deleteFlowchartNode`, `hasFlowchartEdge`(한 방향), `hasFlowchartEdgeBetween`(양방향).
 
 ## 도형 팔레트
 
