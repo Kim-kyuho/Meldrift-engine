@@ -277,6 +277,140 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   function isPlainBlock(block: HTMLElement): boolean {
     return Array.from(block.childNodes).every(node => node.nodeType === 3 || node.nodeName === 'BR');
   }
+
+  // Shift+Enter lines share one paragraph. Block rules typed on such a line
+  // apply to that line alone, as if it were a paragraph of its own.
+  const FENCE_LINE = /^```[\w-]*\s*$/;
+  const RULE_LINE = /^(?:-{3,}|\*{3,}|_{3,})\s*$/;
+  const LINE_MARKER = /^(#{1,6}|>|[-+*]|\d{1,9}[.)]) $/;
+  type CaretLine = {
+    before: Element | null;
+    after: Element | null;
+    text: string;
+    textBeforeCaret: string;
+    plain: boolean;
+  };
+
+  function lineBreaks(block: HTMLElement): Element[] {
+    const breaks = Array.from(block.children).filter(child => child.tagName === 'BR');
+    const last = breaks[breaks.length - 1];
+    if (last) {
+      // A final break only keeps an empty last line visible; it does not start a line.
+      const rest = doc.createRange();
+      rest.setStartAfter(last);
+      rest.setEnd(block, block.childNodes.length);
+      if (!rest.toString() && !rest.cloneContents().querySelector('br, img, input')) {
+        breaks.pop();
+      }
+    }
+    return breaks;
+  }
+
+  function caretLine(range: Range, block: HTMLElement): CaretLine {
+    let before: Element | null = null;
+    let after: Element | null = null;
+    for (const lineBreak of lineBreaks(block)) {
+      const lineStart = doc.createRange();
+      lineStart.setStartAfter(lineBreak);
+      if (lineStart.compareBoundaryPoints(0 /* START_TO_START */, range) <= 0) {
+        before = lineBreak;
+      } else {
+        after = lineBreak;
+        break;
+      }
+    }
+
+    const line = doc.createRange();
+    if (before) {
+      line.setStartAfter(before);
+    } else {
+      line.setStart(block, 0);
+    }
+    if (after) {
+      line.setEndBefore(after);
+    } else {
+      line.setEnd(block, block.childNodes.length);
+    }
+    const contents = line.cloneContents();
+    contents.querySelectorAll('[data-meldrift-soft-gap]').forEach(node => node.remove());
+    contents.querySelectorAll('[data-meldrift-soft-caret]').forEach(node => node.replaceWith(...Array.from(node.childNodes)));
+
+    const beforeCaret = line.cloneRange();
+    beforeCaret.setEnd(range.startContainer, range.startOffset);
+    return {
+      before,
+      after,
+      text: (contents.textContent || '').replace(/ /g, ' '),
+      textBeforeCaret: beforeCaret.toString().replace(/ /g, ' '),
+      plain: Array.from(contents.childNodes).every(node => node.nodeType === 3 || node.nodeName === 'BR'),
+    };
+  }
+
+  /** Move the caret's line into a paragraph of its own; the lines after it go to another one. */
+  function isolateLine(block: HTMLElement, line: CaretLine): HTMLElement {
+    if (line.after) {
+      splitAtLineBreak(block, line.after);
+    }
+    return line.before ? splitAtLineBreak(block, line.before) : block;
+  }
+
+  function splitAtLineBreak(block: HTMLElement, lineBreak: Element): HTMLElement {
+    const tail = doc.createRange();
+    tail.setStartAfter(lineBreak);
+    tail.setEnd(block, block.childNodes.length);
+    const paragraph = doc.createElement('p');
+    paragraph.append(tail.extractContents());
+    lineBreak.remove();
+
+    // The editing markup of the removed break leads the new paragraph.
+    for (let node = paragraph.firstChild; node; node = paragraph.firstChild) {
+      if (node.nodeType === 3 && !node.nodeValue) {
+        node.remove();
+      } else if (node.nodeType === 1 && (node as HTMLElement).hasAttribute('data-meldrift-soft-gap')) {
+        node.remove();
+      } else if (node.nodeType === 1 && (node as HTMLElement).hasAttribute('data-meldrift-soft-caret')) {
+        node.replaceWith(...Array.from(node.childNodes));
+      } else {
+        break;
+      }
+    }
+
+    block.after(paragraph);
+    for (const part of [block, paragraph]) {
+      if (part.querySelector('br[data-meldrift-soft-line]')) {
+        part.dataset.meldriftSoftBreak = part.dataset.meldriftSoftBreak || 'line';
+      } else if (part.dataset.meldriftSoftBreak === 'line') {
+        delete part.dataset.meldriftSoftBreak;
+      }
+      if (!part.textContent && !part.querySelector('br, img, input')) {
+        part.append(doc.createElement('br'));
+      }
+    }
+    return paragraph;
+  }
+
+  /** A block marker typed at the start of a Shift+Enter line turns only that line into the block. */
+  function isolateMarkerLine(range: Range): Range | null {
+    const block = editableBlock(range);
+    if (!block || !/^(P|DIV)$/.test(block.tagName)) {
+      return null;
+    }
+    const line = caretLine(range, block);
+    const marker = LINE_MARKER.exec(line.textBeforeCaret);
+    if ((!line.before && !line.after) || !marker) {
+      return null;
+    }
+    // A heading keeps the text after its marker; the other blocks start empty.
+    if (!marker[1].startsWith('#') && line.textBeforeCaret !== line.text) {
+      return null;
+    }
+
+    const offset = textOffset(range.startContainer, range.startOffset);
+    isolateLine(block, line);
+    const [node, position] = textPoint(offset, false);
+    placeCaret(node, position);
+    return selectionRange();
+  }
   function applyHeadingRule(range: Range): boolean {
     const block = editableBlock(range);
     // In a heading, the same marker changes its level.
@@ -330,7 +464,8 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     placeCaret(heading, 0);
     return true;
   }
-  function applyBlockRule(range: Range): boolean {
+  function applyBlockRule(caret: Range): boolean {
+    const range = isolateMarkerLine(caret) || caret;
     if (applyHeadingRule(range)) return true;
     const block = editableBlock(range);
     if (!block || !isPlainBlock(block)) return false;
@@ -2255,20 +2390,20 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     }
     const block = editableBlock(range);
     if (!block) return;
-    if (event.key === 'Enter' && !event.shiftKey && isPlainBlock(block) && /^(P|DIV)$/.test(block.tagName)) {
-      const text = (block.textContent || '').replace(/\u00a0/g, ' ');
-      if (textBeforeCaret(range, block) === text && /^```[\w-]*\s*$/.test(text)) {
+    if (event.key === 'Enter' && !event.shiftKey && /^(P|DIV)$/.test(block.tagName)) {
+      const line = caretLine(range, block);
+      if (line.plain && line.textBeforeCaret === line.text && FENCE_LINE.test(line.text)) {
         event.preventDefault(); remember();
         const pre = doc.createElement('pre'), code = doc.createElement('code');
-        const language = text.slice(3).trim();
+        const language = line.text.slice(3).trim();
         if (language) code.className = `language-${language}`;
-        code.append(doc.createElement('br')); pre.append(code); block.replaceWith(pre);
+        code.append(doc.createElement('br')); pre.append(code); isolateLine(block, line).replaceWith(pre);
         placeCaret(code, 0); notify(); return;
       }
-      if (textBeforeCaret(range, block) === text && /^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) {
+      if (line.plain && line.textBeforeCaret === line.text && RULE_LINE.test(line.text)) {
         event.preventDefault(); remember();
         const hr = doc.createElement('hr'), paragraph = doc.createElement('p');
-        paragraph.append(doc.createElement('br')); block.replaceWith(hr, paragraph);
+        paragraph.append(doc.createElement('br')); isolateLine(block, line).replaceWith(hr, paragraph);
         placeCaret(paragraph, 0); notify(); return;
       }
     }

@@ -316,3 +316,92 @@ test('repeated soft breaks retain the spacing of a line created after a heading'
   assert.ok(shiftEnter(window, element).defaultPrevented);
   assert.equal(element.querySelector('h1 + p').getAttribute('data-meldrift-soft-break'), 'block');
 });
+
+function type(window, element, text) {
+  for (const character of text) {
+    const before = new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: character });
+    element.dispatchEvent(before);
+    if (before.defaultPrevented) {
+      continue;
+    }
+    const range = window.getSelection().getRangeAt(0);
+    range.deleteContents();
+    if (range.startContainer.nodeType === 3) {
+      const node = range.startContainer;
+      const offset = range.startOffset;
+      node.insertData(offset, character);
+      select(window, node, offset + character.length);
+    } else {
+      const node = window.document.createTextNode(character);
+      range.insertNode(node);
+      select(window, node, character.length);
+    }
+    element.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertText', data: character }));
+  }
+}
+
+function enter(window, element) {
+  const event = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  return event;
+}
+
+function typeOnNewLine(html, text) {
+  const context = setup(html);
+  const { window, element } = context;
+  select(window, element.querySelector('p').firstChild, element.querySelector('p').firstChild.length);
+  shiftEnter(window, element);
+  type(window, element, text);
+  return context;
+}
+
+test('a fence typed on a Shift+Enter line starts a code block below the earlier lines', () => {
+  const { window, element, editor } = typeOnNewLine('<p>앞 줄</p>', '```js');
+  assert.ok(enter(window, element).defaultPrevented);
+  assert.equal(element.querySelector('p').textContent, '앞 줄');
+  assert.equal(element.querySelector('p').hasAttribute('data-meldrift-soft-break'), false);
+  assert.equal(element.querySelector('p + pre > code.language-js')?.textContent, '');
+  assert.ok(element.querySelector('pre').contains(window.getSelection().anchorNode));
+  assert.equal(editor.getHTML(), '<p>앞 줄</p><pre><code class="language-js"><br></code></pre>');
+});
+
+test('a rule typed on a Shift+Enter line becomes a horizontal rule', () => {
+  const { window, element } = typeOnNewLine('<p>앞 줄</p>', '---');
+  assert.ok(enter(window, element).defaultPrevented);
+  assert.equal(element.innerHTML, '<p>앞 줄</p><hr><p><br></p>');
+  assert.ok(element.querySelector('hr + p').contains(window.getSelection().anchorNode));
+});
+
+for (const [marker, selector] of [['# ', 'h1'], ['> ', 'blockquote > p'], ['- ', 'ul > li'], ['1. ', 'ol > li']]) {
+  test(`"${marker.trim()}" typed at the start of a Shift+Enter line converts only that line`, () => {
+    const { window, element } = typeOnNewLine('<p>앞 줄</p>', marker);
+    const block = element.querySelector(selector);
+    assert.ok(block);
+    assert.equal(element.firstElementChild.outerHTML, '<p>앞 줄</p>');
+    assert.ok(block.contains(window.getSelection().anchorNode));
+    type(window, element, '내용');
+    assert.equal(block.textContent, '내용');
+  });
+}
+
+test('lines after a converted middle line stay in a paragraph below the new block', () => {
+  const { window, element } = setup('<p>첫 줄<br>```<br>끝 줄</p>');
+  const fence = element.querySelector('p').childNodes[2];
+  select(window, fence, fence.length);
+  assert.ok(enter(window, element).defaultPrevented);
+  assert.equal(element.innerHTML, '<p>첫 줄</p><pre><code><br></code></pre><p>끝 줄</p>');
+});
+
+test('a fence after other text on the same line stays text', () => {
+  const { window, element } = typeOnNewLine('<p>앞 줄</p>', '글```');
+  assert.equal(enter(window, element).defaultPrevented, false);
+  assert.equal(element.querySelector('pre'), null);
+});
+
+test('undo restores the Shift+Enter line that became a code block', () => {
+  const { window, element } = typeOnNewLine('<p>앞 줄</p>', '```');
+  enter(window, element);
+  element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }));
+  assert.equal(element.querySelector('pre'), null);
+  assert.equal(element.querySelector('p').textContent, '앞 줄```');
+});

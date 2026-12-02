@@ -106,14 +106,13 @@ for (let level = 1; level <= 6; level++) {
   });
 }
 
-test('a heading marker after existing text or a soft break stays literal', () => {
+test('a heading marker after a soft break turns only that line into a heading', () => {
   const { window, element } = setup();
   element.innerHTML = '<p>앞<br>뒤</p>';
   const text = element.querySelector('p').lastChild;
   caret(window, text, 0);
   type(window, element, '# ');
-  assert.equal(element.querySelector('h1'), null);
-  assert.equal(element.textContent, '앞# 뒤');
+  assert.equal(element.innerHTML, '<p>앞</p><h1>뒤</h1>');
 });
 
 test('first-line conversion works when the browser wraps the typed prefix in a span', () => {
