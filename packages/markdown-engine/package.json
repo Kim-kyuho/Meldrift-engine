@@ -1,6 +1,6 @@
 {
   "name": "@meldrift/markdown-engine",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Typora-style live Markdown editor and Markdown to HTML compiler for Meldrift",
   "license": "MIT",
   "author": "Kyuho Kim",
