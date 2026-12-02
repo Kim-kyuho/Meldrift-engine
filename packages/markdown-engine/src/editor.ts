@@ -1308,6 +1308,35 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   }
 
   /** Enter adds a line inside an existing quote or code block. */
+  // A trailing newline alone is not a stable caret position in WebKit.
+  function holdCaretAfterNewline() {
+    const caret = doc.createElement('span');
+    caret.dataset.meldriftEscapeCaret = '';
+    caret.append(doc.createTextNode('​'));
+    const caretRange = selectionRange();
+    if (caretRange) {
+      caretRange.insertNode(caret);
+      placeCaret(caret.firstChild!, 1);
+    }
+  }
+
+  /** Pasted lines stay in one code block; the browser's insertText splits the block at each line in WebKit. */
+  function insertCodeText(pre: HTMLElement, text: string) {
+    remember();
+    const code = pre.querySelector('code') || pre;
+    if (!code.textContent) {
+      // Drop the placeholder that keeps an empty code block one line high.
+      code.replaceChildren();
+      placeCaret(code, 0);
+    }
+    const lines = text.replace(/\r\n?/g, '\n');
+    insertText(lines);
+    if (lines.endsWith('\n')) {
+      holdCaretAfterNewline();
+    }
+    notify();
+  }
+
   function insertQuoteOrCodeLine(): boolean {
     const range = selectionRange(true);
     if (!range) return false;
@@ -1316,15 +1345,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     if (pre && element.contains(pre) && pre.contains(range.endContainer)) {
       remember();
       insertText('\n');
-      // A trailing newline alone is not a stable caret position in WebKit.
-      const caret = doc.createElement('span');
-      caret.dataset.meldriftEscapeCaret = '';
-      caret.append(doc.createTextNode('\u200b'));
-      const caretRange = selectionRange();
-      if (caretRange) {
-        caretRange.insertNode(caret);
-        placeCaret(caret.firstChild!, 1);
-      }
+      holdCaretAfterNewline();
       notify();
       return true;
     }
@@ -2468,10 +2489,14 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     event.preventDefault();
     const text = event.clipboardData?.getData('text/plain') || '';
     const range = selectionRange(true);
-    const inCode = !!range && !!(range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement)?.closest('pre');
-    const html = inCode ? null : pastedHTML(event.clipboardData);
+    const pre = range && (range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement)?.closest<HTMLElement>('pre');
+    const html = pre ? null : pastedHTML(event.clipboardData);
     if (html && insertHTML(html)) return;
     if (!text) return;
+    if (pre) {
+      insertCodeText(pre, text);
+      return;
+    }
     if (handleDelimiterInput('insertFromPaste', text)) return;
     remember();
     rememberStyleWrappers();

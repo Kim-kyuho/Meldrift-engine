@@ -163,6 +163,27 @@ test('HTML pasted into a code block stays text', () => {
   assert.match(editor.getHTML(), /^<pre><code>&lt;p&gt;/);
 });
 
+test('lines pasted into a code block stay in that one code block', () => {
+  const { window, element, editor } = setup({ content: '```\nab\n```\n\n뒤' });
+  select(window, element.querySelector('code').firstChild, 1);
+  paste(window, element, { 'text/plain': '첫 줄\r\n둘째 줄\n\n넷째 줄' });
+  assert.equal(element.querySelectorAll('pre').length, 1);
+  assert.equal(editor.getHTML(), '<pre><code>a첫 줄\n둘째 줄\n\n넷째 줄b\n</code></pre>\n<p>뒤</p>');
+  const selection = window.getSelection();
+  assert.equal(selection.anchorNode.data.slice(0, selection.anchorOffset).endsWith('넷째 줄'), true);
+});
+
+test('a paste into a new code block replaces its placeholder and leaves the caret on a final new line', () => {
+  const { window, element, editor } = setup();
+  // A code block started with ``` and Enter holds only a placeholder line break.
+  element.innerHTML = '<pre><code><br></code></pre>';
+  select(window, element.querySelector('code'), 0);
+  paste(window, element, { 'text/plain': '하나\n둘\n' });
+  assert.equal(element.querySelectorAll('pre').length, 1);
+  assert.ok(element.querySelector('code [data-meldrift-escape-caret]').contains(window.getSelection().anchorNode));
+  assert.equal(editor.getHTML(), '<pre><code>하나\n둘\n</code></pre>');
+});
+
 test('colored code copied from another editor stays plain text', () => {
   const { window, element, editor } = setup();
   select(window, element.querySelector('p'), 0);
