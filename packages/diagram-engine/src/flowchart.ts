@@ -5,7 +5,7 @@
 import type { MermaidDiagramType } from './language.js';
 
 /** Diagrams whose nodes are connected, renamed and annotated on the drawing. */
-export const mermaidConnectableTypes: ReadonlySet<MermaidDiagramType> = new Set<MermaidDiagramType>(['flowchart', 'swimlanes']);
+export const mermaidConnectableTypes: ReadonlySet<MermaidDiagramType> = new Set<MermaidDiagramType>(['flowchart']);
 
 /** A node written in the source, with where its label is when it has one. */
 export interface FlowNodeRef {

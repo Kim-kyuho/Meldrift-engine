@@ -25,7 +25,6 @@ async function check(name, run) {
 
 const graphs = {
   flowchart: 'flowchart LR\n    A["Start"] --> B["Next"]\n    B --> C["End"]',
-  swimlanes: 'swimlane-beta LR\n    subgraph Team\n      A["Start"]\n      B["End"]\n    end\n    A --> B',
   state: 'stateDiagram-v2\n    [*] --> Still\n    Still --> Moving\n    Moving --> [*]',
   class: 'classDiagram\n    class Animal\n    class Duck\n    Animal <|-- Duck',
   er: 'erDiagram\n    CUSTOMER ||--o{ ORDER : places',
@@ -42,6 +41,16 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
   results.push(name);
   const setSource = source => page.evaluate(async source => { window.diagram.setSource(source); await window.diagram.renderer.setSource(source); }, source);
   const state = () => page.evaluate(() => ({ source: window.diagram.getSource(), error: window.diagram.renderer.getError(), svg: !!window.diagram.renderer.getSvg() }));
+  const nextFrame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const screenBox = locator => locator.evaluate(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  const contains = async (group, member) => {
+    const [a, b] = await Promise.all([screenBox(group), screenBox(member)]);
+    assert.ok(a.x <= b.x + 1 && a.y <= b.y + 1 && a.x + a.width >= b.x + b.width - 1 && a.y + a.height >= b.y + b.height - 1,
+      `${JSON.stringify(a)} does not contain ${JSON.stringify(b)}`);
+  };
 
   await check('all 34 templates are drawn', async () => {
     const failed = await page.evaluate(async () => {
@@ -91,6 +100,155 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(Math.abs(restored.x - after.x) <= 2 && Math.abs(restored.y - after.y) <= 2, `restored at ${restored.x - after.x}, ${restored.y - after.y}`);
     });
   }
+
+  for (const handDrawn of [false, true]) {
+    const look = handDrawn ? '손그림' : '기본';
+    const directive = handDrawn ? '%%{init: {"look": "handDrawn", "handDrawnSeed": 42}}%%\n' : '';
+    await check(`플로우차트 ${look}: 노드를 밖으로 끌면 중첩 서브그래프가 따라 확장된다`, async () => {
+      const source = `${directive}flowchart LR\nsubgraph Outer["Outer group"]\n  subgraph Inner["Inner group"]\n    A["Alpha"] --> B["Beta"]\n  end\n  C["Gamma"] --> A\nend\nB --> Exit["Exit"]`;
+      await setSource(source);
+      const node = page.locator('.meldrift-diagram-svg g[id*="-flowchart-A-"]');
+      const sibling = page.locator('.meldrift-diagram-svg g[id*="-flowchart-B-"]');
+      const outer = page.locator('.meldrift-diagram-svg g.cluster[id$="-Outer"] > :not(.cluster-label)').first();
+      const inner = page.locator('.meldrift-diagram-svg g.cluster[id$="-Inner"] > :not(.cluster-label)').first();
+      const box = await screenBox(node);
+      const before = await screenBox(outer);
+      const innerBefore = await screenBox(inner);
+      const siblingTransform = await sibling.getAttribute('transform');
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(x, before.y + before.height + 45, { steps: 6 });
+        await nextFrame();
+        await contains(inner, node);
+        await contains(outer, inner);
+        assert.ok((await screenBox(outer)).height > before.height + 10);
+      } finally {
+        await page.mouse.up();
+      }
+      assert.equal(await sibling.getAttribute('transform'), siblingTransform);
+      const saved = (await state()).source;
+      assert.match(saved, /%% meldrift-layout: \{"A":/);
+      await setSource(source);
+      assert.ok(Math.abs((await screenBox(inner)).height - innerBefore.height) < 2);
+      await setSource('flowchart LR\nX --> Y');
+      await setSource(saved);
+      await contains(inner, node);
+      await contains(outer, inner);
+    });
+
+    for (const direction of ['LR', 'TB']) await check(`플로우차트 ${look} ${direction}: 중첩 서브그래프가 초기 크기보다 작아진다`, async () => {
+      const source = `${directive}flowchart ${direction}\nsubgraph Outer["Outer title"]\n  subgraph Inner["Inner title"]\n    A["First"] --> B["Second"]\n  end\nend\nB --> Exit["Exit"]`;
+      await setSource(source);
+      const target = page.locator('.meldrift-diagram-svg g[id*="-flowchart-A-"]');
+      const sibling = page.locator('.meldrift-diagram-svg g[id*="-flowchart-B-"]');
+      const cluster = id => page.locator(`.meldrift-diagram-svg g.cluster[id$="-${id}"]`);
+      const background = group => group.locator(':scope > :not(.cluster-label)').first();
+      const inner = background(cluster('Inner')), outer = background(cluster('Outer'));
+      const siblingTransform = await sibling.getAttribute('transform');
+      const [a, b, innerBefore, outerBefore] = await Promise.all([target, sibling, inner, outer].map(screenBox));
+      const [x, y] = [a.x + a.width / 2, a.y + a.height / 2];
+      const size = direction === 'LR' ? 'width' : 'height';
+      const dx = direction === 'LR' ? (b.x + b.width / 2 - x) / 2 : 0;
+      const dy = direction === 'TB' ? (b.y + b.height / 2 - y) / 2 : 0;
+      assert.ok(dx + dy > 5, `fixture has insufficient room: ${dx}, ${dy}`);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(x + dx, y + dy, { steps: 5 });
+        await nextFrame();
+        assert.ok((await screenBox(inner))[size] < innerBefore[size] - 5);
+        assert.ok((await screenBox(outer))[size] < outerBefore[size] - 5);
+        await contains(inner, target);
+        await contains(inner, sibling);
+        await contains(inner, cluster('Inner').locator('.cluster-label'));
+        await contains(outer, inner);
+      } finally {
+        await page.mouse.up();
+      }
+      assert.equal(await sibling.getAttribute('transform'), siblingTransform);
+      const compactSize = (await screenBox(inner))[size];
+      const saved = (await state()).source;
+      await setSource(source);
+      assert.ok(Math.abs((await screenBox(inner))[size] - innerBefore[size]) < 2);
+      await setSource('flowchart LR\nX --> Y');
+      await setSource(saved);
+      assert.ok(Math.abs((await screenBox(inner))[size] - compactSize) < 2);
+      await contains(outer, inner);
+    });
+
+    await check(`스윔레인 ${look}: 직접 조작을 막고 기존 위치와 팔레트를 유지한다`, async () => {
+      const source = `${directive}swimlane-beta LR\n  subgraph Team\n    A["Start"] --> B["End"]\n  end\n%% meldrift-layout: {"B":[8,12]}`;
+      await setSource(source);
+      const node = page.locator('.meldrift-diagram-svg g[id*="-flowchart-B-"]');
+      const transform = await node.getAttribute('transform');
+      const box = await node.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      assert.match(transform, /^translate\(8, 12\) /);
+      assert.equal(await page.locator('.meldrift-diagram-renderer[data-draggable]').count(), 0);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 50, y + 40, { steps: 6 });
+      await page.mouse.up();
+      await page.mouse.dblclick(x, y);
+      assert.equal(await node.getAttribute('transform'), transform);
+      const actual = (await state()).source;
+      assert.equal(actual, source, JSON.stringify(actual));
+      assert.equal(await page.locator('.meldrift-diagram-input').count(), 0);
+      assert.equal(await page.locator('.meldrift-diagram-selection:visible, .meldrift-diagram-handle:visible').count(), 0);
+      assert.ok(await page.locator('.meldrift-diagram-shape').first().isVisible());
+    });
+  }
+
+  await check('서브그래프 드래그는 이동을 프레임당 한 번 반영하고 마지막 위치를 저장한다', async () => {
+    await setSource('flowchart LR\nsubgraph Target\n  A --> B\nend\nsubgraph Unchanged\n  C --> D\nend\nB --> Exit\nD --> Exit');
+    const moved = await page.evaluate(async () => {
+      const svg = document.querySelector('.meldrift-diagram-svg svg');
+      const node = svg.querySelector('g[id*="-flowchart-A-"]');
+      const sibling = svg.querySelector('g[id*="-flowchart-C-"]');
+      const edge = svg.querySelector('path[data-id^="L_C_D_"]');
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const startX = x + width / 2, startY = y + height / 2;
+      const dispatch = (target, type, dy = 0) => target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId: 123, pointerType: 'mouse', button: 0, clientX: startX, clientY: startY + dy,
+      }));
+      const observe = target => {
+        let count = 0;
+        const observer = new MutationObserver(records => { count += records.length; });
+        observer.observe(target, { attributes: true, attributeFilter: ['transform', 'd'] });
+        return { read: () => count += observer.takeRecords().length, disconnect: () => observer.disconnect() };
+      };
+      const moveObserver = observe(node), siblingObserver = observe(sibling), edgeObserver = observe(edge);
+      const original = node.getBBox.bind(node);
+      let measurements = 0;
+      node.getBBox = () => { measurements++; return original(); };
+      try {
+        dispatch(node, 'pointerdown');
+        for (let dy = 5; dy <= 100; dy += 5) dispatch(document, 'pointermove', dy);
+        const queued = moveObserver.read();
+        const { writes, siblingWrites, edgeWrites } = await new Promise(resolve => requestAnimationFrame(() => resolve({
+          writes: moveObserver.read(), siblingWrites: siblingObserver.read(), edgeWrites: edgeObserver.read(),
+        })));
+        dispatch(document, 'pointermove', 120);
+        dispatch(document, 'pointerup', 120);
+        const delta = node.getBoundingClientRect().y - y;
+        return { queued, writes, siblingWrites, edgeWrites, measurements, delta, saved: window.diagram.getSource() };
+      } finally {
+        delete node.getBBox;
+        moveObserver.disconnect();
+        siblingObserver.disconnect();
+        edgeObserver.disconnect();
+      }
+    });
+    assert.equal(moved.queued, 0);
+    assert.equal(moved.writes, 1);
+    assert.equal(moved.siblingWrites, 0);
+    assert.equal(moved.edgeWrites, 0);
+    assert.equal(moved.measurements, 1);
+    assert.ok(Math.abs(moved.delta - 120) <= 2, JSON.stringify(moved));
+    assert.match(moved.saved, /%% meldrift-layout: \{"A":/);
+  });
 
   await check('switching the hand drawn look keeps manually placed nodes in both directions', async () => {
     await setSource('flowchart LR\n    A["Start"] --> B["End"]\n%% meldrift-layout: {"B":[64,85]}');
@@ -276,6 +434,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.mouse.move(b.x, b.y);
       await page.mouse.down();
       await page.mouse.move(b.x + 150, b.y + 60, { steps: 10 });
+      await nextFrame();
       const moved = await page.evaluate(() => {
         const rect = document.querySelectorAll('#fixed-host g.node')[1].getBoundingClientRect();
         return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -536,6 +695,62 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.keyboard.press('Enter');
     assert.ok((await state()).source.endsWith(`\n    ${first}`), `${first} not inserted`);
     assert.match(first, /^Next\W/);
+  });
+
+  for (const [diagramType, label] of [['flowchart', '플로우차트'], ['swimlane-beta', '스윔레인']]) await check(`${label}: 화살표 뒤에 ESC 없이 새 노드 도형을 제안한다`, async () => {
+    await setSource(`${diagramType} LR\n    Cache["Known"]\n    `);
+    await page.locator('.cm-line').nth(2).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('Source');
+    const tooltip = page.locator('.cm-tooltip-autocomplete');
+    const option = label => tooltip.getByText(label, { exact: true });
+    await option('Source["Text"]').click({ timeout: 2000 });
+    await option('-->').click({ timeout: 2000 });
+    await option('New node').waitFor({ timeout: 2000 });
+    await option('Cache').waitFor({ timeout: 2000 });
+
+    await page.keyboard.type('C');
+    await option('C["Text"]').waitFor({ timeout: 2000 });
+    await page.keyboard.type('ustom');
+    await option('Custom["Text"]').waitFor({ timeout: 2000 });
+    await page.keyboard.type('Target');
+    await option('CustomTarget["Text"]').click({ timeout: 2000 });
+    assert.match((await state()).source, /Source\["Text"\] --> CustomTarget\["Text"\]$/);
+    await option('-->').waitFor({ timeout: 2000 });
+  });
+
+  await check('서브그래프: 공백으로 선 후보를 열어도 중복되지 않고 다음 노드를 제안한다', async () => {
+    await setSource('flowchart LR\n  subgraph Group\n    Known["Finish"]\n    Source\n  end');
+    await page.locator('.cm-line').nth(3).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Space');
+    const tooltip = page.locator('.cm-tooltip-autocomplete');
+    const option = label => tooltip.locator('.cm-completionLabel').getByText(label, { exact: true });
+    await option('-->').click({ timeout: 2000 });
+    assert.match((await state()).source, /\n    Source -->\n  end$/);
+    await option('Known').click({ timeout: 2000 });
+    assert.match((await state()).source, /\n    Source -->Known\n  end$/);
+    await page.waitForSelector('.meldrift-diagram-svg path[data-id^="L_Source_Known_"]', { state: 'attached', timeout: 2000 });
+  });
+
+  await check('스윔레인: 빈 줄에서 레인과 도형을 선택해 삽입할 수 있다', async () => {
+    await setSource('swimlane-beta LR\n  ');
+    await page.locator('.cm-line').nth(1).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+Space');
+    const tooltip = page.locator('.cm-tooltip-autocomplete');
+    const option = label => tooltip.locator('.cm-completionLabel').getByText(label, { exact: true });
+    for (const label of ['Rectangle', 'Rounded rectangle', 'Circle', 'Diamond', 'Lane']) {
+      await option(label).waitFor({ timeout: 2000 });
+    }
+    await option('Lane').click({ timeout: 2000 });
+    assert.equal((await state()).source, 'swimlane-beta LR\n  subgraph Lane1["Text"]\n    \n  end');
+    await page.keyboard.type('Task');
+    for (const label of ['Task["Text"]', 'Task(("Text"))', 'Task{"Text"}']) {
+      await option(label).waitFor({ timeout: 2000 });
+    }
+    await option('Task{"Text"}').click({ timeout: 2000 });
+    assert.match((await state()).source, /\n    Task\{"Text"\}\n  end$/);
   });
 
   await check('choosing a diagram type loads its template and palette; the hand drawn look toggles', async () => {

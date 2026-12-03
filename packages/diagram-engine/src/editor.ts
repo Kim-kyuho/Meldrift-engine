@@ -1,4 +1,4 @@
-import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
+import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { Annotation, EditorState } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, tooltips } from '@codemirror/view';
@@ -56,7 +56,7 @@ const completionType: Record<string, string> = {
   snippet: 'text',
 };
 
-function mermaidCompletionSource(context: CompletionContext) {
+function mermaidCompletionSource(context: CompletionContext): CompletionResult | null {
   const result = getMermaidCompletions(context.state.doc.toString(), context.pos);
   if (!result || (result.from === context.pos && !context.explicit && result.options.length === 0)) return null;
   const options: Completion[] = result.options.map(option => ({
@@ -64,11 +64,22 @@ function mermaidCompletionSource(context: CompletionContext) {
     detail: option.detail,
     type: completionType[option.kind],
     apply: (view, _completion, from, to) => {
-      view.dispatch({ changes: { from, to, insert: option.apply }, selection: { anchor: from + option.apply.length } });
+      view.dispatch({ changes: { from, to, insert: option.apply }, selection: { anchor: from + (option.cursor ?? option.apply.length) } });
       if (option.kind === 'node' || option.kind === 'relation') queueMicrotask(() => startCompletion(view));
     },
   }));
-  return { from: result.from, options, validFor: /^[\w@-]*$/ };
+  if (!result.options.some(option => option.kind === 'node')) {
+    return { from: result.from, options, validFor: /^[\w@-]*$/ };
+  }
+
+  // Shape suggestions include the typed node ID, so filtering old options is not enough.
+  const word = context.state.sliceDoc(result.from, context.pos);
+  return {
+    from: result.from,
+    options,
+    validFor: text => text === word,
+    update: (_current, _from, _to, nextContext) => mermaidCompletionSource(nextContext),
+  };
 }
 
 const monospace = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';

@@ -264,6 +264,7 @@ export type MermaidCompletion = {
   apply: string;
   detail: string;
   kind: 'keyword' | 'node' | 'relation' | 'symbol' | 'snippet';
+  cursor?: number;
 };
 
 export type MermaidCompletionResult = {
@@ -287,6 +288,9 @@ export const flowchartShapes = [
   { label: 'Trapezoid', suffix: `[/"Text"\\]` },
   { label: 'Trapezoid alt', suffix: `[\\"Text"/]` },
 ] as const;
+
+const swimlaneStarterShapes = flowchartShapes.filter(({ label }) =>
+  ['Rectangle', 'Rounded rectangle', 'Circle', 'Diamond'].includes(label));
 
 const relationOptions: Partial<Record<MermaidDiagramType, readonly MermaidCompletion[]>> = {
   flowchart: [
@@ -373,7 +377,9 @@ export function toggleMermaidHandDrawnLook(source: string): string {
 }
 
 /** Diagrams whose nodes can be moved in the renderer: graphs whose connectors follow their nodes. */
-export const mermaidDraggableTypes: ReadonlySet<MermaidDiagramType> = new Set<MermaidDiagramType>(['flowchart', 'swimlanes', 'state', 'class', 'er', 'requirement']);
+export const mermaidDraggableTypes: ReadonlySet<MermaidDiagramType> = new Set<MermaidDiagramType>(['flowchart', 'state', 'class', 'er', 'requirement']);
+
+const usesFlowchartSyntax = (type: MermaidDiagramType) => type === 'flowchart' || type === 'swimlanes';
 
 function collectFlowchartSymbols(source: string): MermaidSymbol[] {
   const symbols = new Map<string, MermaidSymbol>();
@@ -393,7 +399,7 @@ function collectFlowchartSymbols(source: string): MermaidSymbol[] {
 }
 
 function collectNamedSymbols(source: string, type: MermaidDiagramType): MermaidSymbol[] {
-  if (type === 'flowchart') return collectFlowchartSymbols(source);
+  if (usesFlowchartSyntax(type)) return collectFlowchartSymbols(source);
   const symbols = new Map<string, MermaidSymbol>();
   const patterns: Partial<Record<MermaidDiagramType, readonly RegExp[]>> = {
     sequence: [/^\s*(?:participant|actor)\s+([\w-]+)(?:\s+as\s+(.+))?/gim],
@@ -438,6 +444,36 @@ const flowchartShapeCompletions = (id: string): MermaidCompletion[] =>
     kind: 'node',
   }));
 
+function nextSwimlaneId(source: string, prefix: 'Node' | 'Lane') {
+  const used = new Set(source.match(/[A-Za-z_][\w-]*/g));
+  let index = 1;
+  while (used.has(`${prefix}${index}`)) index++;
+  return `${prefix}${index}`;
+}
+
+function subgraphDepth(source: string) {
+  let depth = 0;
+  for (const token of source.matchAll(/^[\t ]*(subgraph|end)\b/gm)) {
+    depth = token[1] === 'subgraph' ? depth + 1 : Math.max(0, depth - 1);
+  }
+  return depth;
+}
+
+function flowchartTargetWord(line: string): string | null {
+  let after = -1;
+  for (const link of line.matchAll(/-->|---[ox]?|-\.->|-\.-[ox]?|==>|===[ox]?|--o|--x/g)) {
+    after = link.index + link[0].length;
+  }
+  if (after < 0) return null;
+  const word = line.slice(after).trimStart();
+  return /^[\w-]*$/.test(word) ? word : null;
+}
+
+function swimlaneGroupCompletion(source: string, indent: string, keyword: string, nested: boolean): MermaidCompletion {
+  const header = `subgraph ${nextSwimlaneId(source, 'Lane')}["Text"]\n${indent}  `;
+  return { label: keyword, detail: nested ? 'Subgraph' : 'Swimlane', apply: `${header}\n${indent}end`, kind: 'snippet', cursor: header.length };
+}
+
 export function getMermaidCompletions(source: string, cursor: number, fallbackType?: MermaidDiagramType): MermaidCompletionResult | null {
   const safeCursor = Math.max(0, Math.min(cursor, source.length));
   const type = source.trim() ? detectMermaidDiagramType(source) : fallbackType ?? 'flowchart';
@@ -446,33 +482,68 @@ export function getMermaidCompletions(source: string, cursor: number, fallbackTy
   const lineStart = beforeCursor.lastIndexOf('\n') + 1;
   const line = beforeCursor.slice(lineStart);
   const symbols = collectNamedSymbols(source, type);
+  const swimlanes = type === 'swimlanes';
+  const keywords = () => definitionItem.keywords.filter(keyword => !swimlanes || keyword !== 'subgraph').map<MermaidCompletion>(keyword => ({
+    label: keyword, apply: keyword, detail: definitionItem.label, kind: 'keyword',
+  }));
+  const relationList = relationOptions[usesFlowchartSyntax(type) ? 'flowchart' : type];
+  const completeRelations = () => {
+    const hasSpace = /[\t ]$/.test(line);
+    const compact = type === 'flowchart' && subgraphDepth(source.slice(0, lineStart)) > 0;
+    return (relationList ?? []).map(option => {
+      if (!compact) return hasSpace ? { ...option, apply: option.apply.trimStart() } : option;
+      // An open link can read a destination's leading o or x as an edge marker.
+      const separator = ['---', '-.-', '==='].includes(option.label) ? ' ' : '';
+      return { ...option, apply: option.label + separator };
+    });
+  };
 
-  if (type === 'flowchart') {
-    const nodeIdMatch = line.match(/^(\s*)([A-Za-z_][\w-]*)$/);
-    if (nodeIdMatch) {
+  if (swimlanes && /^[\t ]*$/.test(line) && findMermaidDiagramType(beforeCursor) === 'swimlanes') {
+    const id = nextSwimlaneId(source, 'Node');
+    const options = swimlaneStarterShapes.map<MermaidCompletion>(shape => ({
+      label: shape.label, detail: `${id}${shape.suffix}`, apply: `${id}${shape.suffix}`, kind: 'node',
+    }));
+    if (!subgraphDepth(source.slice(0, lineStart))) options.push(swimlaneGroupCompletion(source, line, 'Lane', false));
+    return { from: safeCursor, options };
+  }
+
+  if (usesFlowchartSyntax(type)) {
+    const target = flowchartTargetWord(line);
+    if (target !== null) {
       return {
-        from: lineStart + nodeIdMatch[1].length,
-        options: [...flowchartShapeCompletions(nodeIdMatch[2]), ...symbolCompletions(symbols)],
-      };
-    }
-    if (/(?:-->|---|-\.->|-\.-|==>|===|--o|--x)\s*[A-Za-z_\w-]*$/.test(line)) {
-      const { from, word } = currentWordRange(source, safeCursor);
-      return {
-        from,
+        from: safeCursor - target.length,
         options: [
-          ...(word ? flowchartShapeCompletions(word) : []),
+          ...(target ? flowchartShapeCompletions(target) : []),
           ...symbolCompletions(symbols),
-          { label: 'New node', apply: `Node["Text"]`, detail: 'Create object', kind: 'node' },
+          { label: 'New node', apply: `${swimlanes ? nextSwimlaneId(source, 'Node') : 'Node'}["Text"]`, detail: 'Create object', kind: 'node' },
         ],
       };
     }
+    const nodeIdMatch = line.match(/^(\s*)([A-Za-z_][\w-]*)$/);
+    if (nodeIdMatch) {
+      const [, indent, id] = nodeIdMatch;
+      const options = [...flowchartShapeCompletions(id), ...symbolCompletions(symbols)];
+      if (swimlanes) {
+        const prefix = id.toLowerCase();
+        const groups = 'subgraph'.startsWith(prefix), lanes = 'lane'.startsWith(prefix);
+        if (groups || lanes) {
+          const nested = subgraphDepth(source.slice(0, lineStart)) > 0;
+          if (groups) options.push(swimlaneGroupCompletion(source, indent, 'subgraph', nested));
+          if (lanes && !nested) options.push(swimlaneGroupCompletion(source, indent, 'Lane', false));
+        }
+        options.push(...keywords().filter(option => option.label.toLowerCase().startsWith(prefix)));
+      }
+      return {
+        from: lineStart + indent.length,
+        options,
+      };
+    }
     if (/(?:\]\]|\)\]|\/\]|\\\]|\]|\)\)\)|\)\)|\)|\}\}|\})\s*$/.test(line)) {
-      return { from: safeCursor, options: [...(relationOptions.flowchart ?? [])] };
+      return { from: safeCursor, options: completeRelations() };
     }
   }
 
-  const relationList = relationOptions[type];
-  if (relationList && /(?:^|\s)[A-Za-z_][\w-]*\s+$/.test(line)) return { from: safeCursor, options: [...relationList] };
+  if (relationList && /(?:^|\s)[A-Za-z_][\w-]*\s+$/.test(line)) return { from: safeCursor, options: completeRelations() };
   if (relationList && relationList.some(relation => line.includes(relation.label))) {
     const { from } = currentWordRange(source, safeCursor);
     return { from, options: symbolCompletions(symbols) };
@@ -480,11 +551,5 @@ export function getMermaidCompletions(source: string, cursor: number, fallbackTy
 
   const { from, word } = currentWordRange(source, safeCursor);
   if (!word) return null;
-  const keywordOptions: MermaidCompletion[] = definitionItem.keywords.map(keyword => ({
-    label: keyword,
-    apply: keyword,
-    detail: definitionItem.label,
-    kind: 'keyword',
-  }));
-  return { from, options: [...keywordOptions, ...symbolCompletions(symbols)] };
+  return { from, options: [...keywords(), ...symbolCompletions(symbols)] };
 }

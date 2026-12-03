@@ -3,6 +3,7 @@ import zenuml from '@mermaid-js/mermaid-zenuml';
 import { detectMermaidDiagramType, mermaidDraggableTypes, type MermaidDiagramType } from './language.js';
 import { readLayout, writeLayout, type LayoutView, type NodeOffsets } from './layout.js';
 import { decodePoints, elbowRoute, roundedPath, routeMiddle, shiftPoints, type Box, type Point } from './geometry.js';
+import { createSubgraphLayout, type FlowchartGroup } from './subgraph-layout.js';
 import { canInsertPaletteItem, getMermaidPalette, paletteIcons, type PaletteItem } from './palette.js';
 import {
   addFlowchartEdge, deleteFlowchartEdge, deleteFlowchartNode, findFlowchartEdge, flowchartArrowTypes, hasFlowchartEdge,
@@ -16,7 +17,7 @@ export interface DiagramRendererOptions {
   /** Let nodes of graph diagrams be moved; their positions are saved in the source. */
   draggable?: boolean;
   /**
-   * Let Flowchart and Swimlanes be edited on the drawing: select a node or an
+   * Let Flowcharts be edited on the drawing: select a node or an
    * arrow, rename a node, annotate an arrow, change its type from the palette,
    * and connect nodes from the circles around a node.
    */
@@ -53,6 +54,16 @@ export interface DiagramRenderer {
 
 let ready: Promise<void> | null = null;
 let renderCount = 0;
+let renderQueue: Promise<unknown> = Promise.resolve();
+
+async function readFlowchartGroups(body: string): Promise<readonly FlowchartGroup[]> {
+  try {
+    const { db } = await mermaid.mermaidAPI.getDiagramFromText(body);
+    return (db as { getSubGraphs?: () => FlowchartGroup[] }).getSubGraphs?.() ?? [];
+  } catch {
+    return [];
+  }
+}
 
 /** Mermaid is set up once, when the first diagram is drawn. */
 function prepareMermaid(): Promise<void> {
@@ -91,6 +102,7 @@ interface DragNode {
   base: string;
   background: SVGGElement | null;
   backgroundBase: string;
+  edges: DragEdge[];
 }
 
 interface DragEdge {
@@ -160,7 +172,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   let renderedBody: string | null = null;
   let svg = '';
   let error = '';
-  let offsets: NodeOffsets = {};
+  let offsets: NodeOffsets = Object.create(null);
   // Mermaid's own view box, the one saved with the layout when nodes were moved out, and the one drawn.
   let baseView: Box | null = null;
   let savedView: Box | null = null;
@@ -170,6 +182,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   let type: MermaidDiagramType = 'flowchart';
   let nodes = new Map<string, DragNode>();
   let edges: DragEdge[] = [];
+  let updateSubgraphs: ((offsets: NodeOffsets, nodeId?: string) => void) | null = null;
   let endDrag: (() => void) | null = null;
   let destroyed = false;
   let selection: Selection = null;
@@ -178,6 +191,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   let input: HTMLInputElement | null = null;
   let cursor: number | null = null;
   const editable = () => options.editable !== false && mermaidConnectableTypes.has(type) && !!svg;
+  const dragEnabled = () => options.draggable !== false && mermaidDraggableTypes.has(type);
 
   function showMessage(className: string, text: string) {
     const message = doc.createElement(className === 'error' ? 'pre' : 'div');
@@ -245,7 +259,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       if (!id || nodes.has(id)) continue;
       const background = byId.get(`${element.id}-background`) ?? null;
       nodes.set(id, { id, element, base: element.getAttribute('transform') || '',
-        background, backgroundBase: background?.getAttribute('transform') || '' });
+        background, backgroundBase: background?.getAttribute('transform') || '', edges: [] });
     }
     const boxes = [...nodes.values()].map(node => ({ node, box: node.element.getBoundingClientRect() }));
     const nodeAt = (path: SVGPathElement, point: Point): DragNode | null => {
@@ -304,17 +318,22 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
         label, labelBase: label?.getAttribute('transform') || '',
       }];
     });
+    for (const edge of edges) {
+      edge.from?.edges.push(edge);
+      if (edge.to !== edge.from) edge.to?.edges.push(edge);
+    }
   }
 
-  function applyOffsets() {
+  function applyOffsets(changed?: DragNode) {
     const shift = (node: DragNode | null): [number, number] => (node && offsets[node.id]) || [0, 0];
-    for (const node of nodes.values()) {
+    for (const node of changed ? [changed] : nodes.values()) {
       const [x, y] = shift(node);
       const translate = x || y ? `translate(${x}, ${y}) ` : '';
       node.element.setAttribute('transform', `${translate}${node.base}`.trim());
       node.background?.setAttribute('transform', `${translate}${node.backgroundBase}`.trim());
     }
-    for (const edge of edges) {
+    updateSubgraphs?.(offsets, changed?.id);
+    for (const edge of changed?.edges ?? edges) {
       const start = shift(edge.from), end = edge.from === edge.to ? start : shift(edge.to);
       const moved = start[0] || start[1] || end[0] || end[1];
       let middle: Point | null = null;
@@ -610,6 +629,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
 
   function onPointerDown(event: PointerEvent) {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if (!dragEnabled() && !editable()) return;
     const node = nodeOf(event.target);
     if (!node) {
       const edge = editable() ? edgeOf(event.target) : null;
@@ -617,7 +637,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       return;
     }
     const parent = node.element.parentNode as SVGGraphicsElement | null;
-    const draggable = options.draggable !== false && !!parent?.getScreenCTM?.();
+    const draggable = dragEnabled() && !!parent?.getScreenCTM?.();
     if (!draggable && !editable()) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
@@ -625,24 +645,41 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
     const toLocal = (e: PointerEvent) => new DOMPoint(e.clientX, e.clientY).matrixTransform(parent!.getScreenCTM()!.inverse());
     const start = draggable ? toLocal(event) : null;
     const [x0, y0] = offsets[node.id] || [0, 0];
+    const win = doc.defaultView;
     let moved = false;
+    let pending: PointerEvent | null = null;
+    let frame: number | null = null;
+    const updatePosition = () => {
+      frame = null;
+      const next = pending;
+      pending = null;
+      if (!next || !start || destroyed || nodes.get(node.id) !== node) return;
+      // Widening the drawing can change its scale when the host makes no room, so place the node again.
+      for (let pass = 0; pass < 4; pass++) {
+        const point = toLocal(next);
+        offsets[node.id] = [x0 + point.x - start.x, y0 + point.y - start.y];
+        applyOffsets(node);
+        if (!expandView()) break;
+      }
+      refreshOverlay();
+    };
     trackPointer(event, e => {
       if (!draggable || !start) return;
       if (!moved && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 3) return;
       // Captured only once it is a drag, so a click or double-click still reaches the node.
-      if (!moved) try { canvas.setPointerCapture(event.pointerId); } catch { /* not every pointer can be captured */ }
-      moved = true;
-      node.element.classList.add('is-dragging');
-      // Widening the drawing can change its scale when the host makes no room, so place the node again.
-      for (let pass = 0; pass < 4; pass++) {
-        const point = toLocal(e);
-        offsets = { ...offsets, [node.id]: [x0 + point.x - start.x, y0 + point.y - start.y] };
-        applyOffsets();
-        if (!expandView()) break;
+      if (!moved) {
+        try { canvas.setPointerCapture(event.pointerId); } catch { /* not every pointer can be captured */ }
+        moved = true;
+        node.element.classList.add('is-dragging');
       }
-      refreshOverlay();
+      pending = e;
+      if (!win) updatePosition();
+      else if (frame === null) frame = win.requestAnimationFrame(updatePosition);
     }, () => {
+      if (frame !== null) win?.cancelAnimationFrame(frame);
+      updatePosition();
       node.element.classList.remove('is-dragging');
+      if (destroyed || nodes.get(node.id) !== node) return;
       // A click selects the node; a drag moves it.
       if (!moved) {
         if (editable()) select({ kind: 'node', id: node.id });
@@ -731,7 +768,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
 
   async function draw(body: string) {
     const current = ++ticket;
-    type = detectMermaidDiagramType(body);
+    const diagramType = type = detectMermaidDiagramType(body);
     if (!body.trim()) {
       selection = hovered = null;
       updatePalette();
@@ -740,32 +777,47 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       svg = error = '';
       nodes = new Map();
       edges = [];
+      updateSubgraphs = null;
+      root.removeAttribute('data-draggable');
       showMessage('empty', options.emptyText ?? 'Mermaid source is empty.');
       return;
     }
     const id = `meldrift-diagram-${renderCount++}`;
     try {
       await prepareMermaid();
-      const result = await mermaid.render(id, body);
-      if (current !== ticket || destroyed) return;
-      svg = makeResponsive(result.svg);
+      // Mermaid's parser and renderer share configuration. Keep the group lookup in the same queue.
+      const pending = renderQueue.then(async () => {
+        if (current !== ticket || destroyed) return null;
+        const result = await mermaid.render(id, body);
+        if (current !== ticket || destroyed) return null;
+        const markup = makeResponsive(result.svg);
+        const holder = doc.createElement('div');
+        holder.className = 'meldrift-diagram-svg';
+        holder.innerHTML = markup;
+        const groups = diagramType === 'flowchart' && holder.querySelector('svg g.cluster')
+          ? await readFlowchartGroups(body) : [];
+        return { markup, holder, groups };
+      });
+      renderQueue = pending.catch(() => {});
+      const result = await pending;
+      if (!result || current !== ticket || destroyed) return;
+      const { holder, markup, groups } = result;
+      svg = markup;
       error = '';
       renderedBody = body;
-      const holder = doc.createElement('div');
-      holder.className = 'meldrift-diagram-svg';
-      holder.innerHTML = svg;
       canvas.replaceChildren(holder);
       const element = holder.querySelector('svg');
       nodes = new Map();
       edges = [];
-      // Saved positions apply even where nodes cannot be dragged, such as a read-only view.
-      const movable = mermaidDraggableTypes.has(type) && !!element;
-      root.toggleAttribute('data-draggable', movable && options.draggable !== false);
+      updateSubgraphs = null;
+      root.toggleAttribute('data-draggable', !!element && dragEnabled());
       const viewBox = element?.viewBox.baseVal;
       baseView = viewBox && viewBox.width ? { left: viewBox.x, top: viewBox.y, right: viewBox.x + viewBox.width, bottom: viewBox.y + viewBox.height } : null;
       fitView();
-      if (movable) {
-        connectEdges(element!, id);
+      // Read-only views and Swimlanes still display positions saved before editing was disabled.
+      if (element && (mermaidDraggableTypes.has(type) || type === 'swimlanes')) {
+        connectEdges(element, id);
+        if (groups.length) updateSubgraphs = createSubgraphLayout(element, id, groups, nodes);
         applyOffsets();
         // A new layout by Mermaid can put a moved node out of the container.
         expandView();
@@ -784,6 +836,8 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
       renderedBody = null;
       nodes = new Map();
       edges = [];
+      updateSubgraphs = null;
+      root.removeAttribute('data-draggable');
       selection = hovered = null;
       updatePalette();
       refreshOverlay();
@@ -814,7 +868,7 @@ export function createDiagramRenderer(container: HTMLElement, options: DiagramRe
   async function update(next: string) {
     source = next;
     const layout = readLayout(next);
-    offsets = layout.offsets;
+    offsets = Object.assign(Object.create(null), layout.offsets);
     savedView = layout.view ? fromLayoutView(layout.view) : null;
     if (layout.body === renderedBody && svg) {
       applyOffsets();
