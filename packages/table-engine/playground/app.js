@@ -7,8 +7,8 @@ const sample = () => ({
     { id: 'note', name: '메모', width: 200 },
   ],
   rows: [
-    { id: 'row-1', cells: { name: '김규호', role: '관리자', note: '첫 줄\n둘째 줄' } },
-    { id: 'row-2', cells: { name: 'Lee', role: 'User', note: '' } },
+    { id: 'row-1', cells: { name: '**김규호**', role: '==관리자==', note: '첫 줄\n*둘째* 줄 `code`' } },
+    { id: 'row-2', cells: { name: 'Lee', role: '~~User~~', note: '[Meldrift](https://example.com)' } },
     { id: 'row-3', cells: { name: '佐藤', role: 'ゲスト', note: 'Tab\tand "quotes"' } },
   ],
 });
@@ -16,7 +16,7 @@ const sample = () => ({
 const output = document.querySelector('#output');
 const show = source => { output.textContent = JSON.stringify(source, null, 2); };
 
-const table = createTable(document.querySelector('#card'), { source: sample(), onChange: show });
+const table = createTable(document.querySelector('#card'), { source: sample(), markdown: true, onChange: show });
 show(table.getSource());
 
 const toggle = document.querySelector('#toggle');

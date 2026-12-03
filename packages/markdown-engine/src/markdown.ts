@@ -182,6 +182,43 @@ function serializeBlocks(container: Element, include: (child: Element) => boolea
   return output;
 }
 
+/** One line of an inline editor; a break at its end only holds the caret on an empty last line. */
+function inlineLine(content: string): string {
+  const text = content.endsWith(LINE_BREAK) ? content.slice(0, -LINE_BREAK.length) : content;
+  return text.replace(/\\\n/g, '\n');
+}
+
+/**
+ * Serialize an inline editor's content, such as a table cell: inline Markdown
+ * with a newline for each line break. Block syntax is text, so it is not escaped.
+ */
+export function serializeInlineMarkdown(root: Element): string {
+  const lines: string[] = [];
+  // Text a browser typed outside the paragraph is a line of its own.
+  let loose: Node[] = [];
+  const flush = () => {
+    const content = inlineNodes(loose);
+    if (content.trim()) {
+      lines.push(inlineLine(content));
+    }
+    loose = [];
+  };
+  for (const child of Array.from(root.childNodes)) {
+    if (child.nodeType === 1 && /^(P|DIV)$/.test((child as Element).tagName)) {
+      flush();
+      // An empty paragraph beside that text only holds the caret.
+      const line = inlineLine(inline(child));
+      if (line || root.childNodes.length === 1) {
+        lines.push(line);
+      }
+    } else {
+      loose.push(child);
+    }
+  }
+  flush();
+  return lines.join('\n');
+}
+
 /** Serialize editor content to Markdown that compileMarkdown renders back to the same document. */
 export function serializeMarkdown(root: Element): string {
   const output = serializeBlocks(root).join('\n');

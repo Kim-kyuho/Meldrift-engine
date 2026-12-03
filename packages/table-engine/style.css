@@ -24,6 +24,10 @@
   --meldrift-table-danger-hover: #f43f5e;
   --meldrift-table-font-size: 14px;
   --meldrift-table-line-height: 20px;
+  --meldrift-table-syntax: #a3a3a3;
+  --meldrift-table-link: #2563eb;
+  --meldrift-table-code-background: #f5f5f5;
+  --meldrift-table-highlight: #fef08a;
 }
 
 .meldrift-table { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--meldrift-table-text); font-size: var(--meldrift-table-font-size); line-height: var(--meldrift-table-line-height); }
@@ -94,3 +98,11 @@ span.meldrift-table-column-name { flex: 1; min-width: 0; overflow: hidden; text-
 .meldrift-table-row-resize { right: 0; bottom: 0; left: 0; height: 4px; cursor: row-resize; }
 .meldrift-table-column-resize:hover, .meldrift-table-row-resize:hover, .meldrift-table-column.is-resizing > .meldrift-table-column-resize, .meldrift-table-row.is-resizing .meldrift-table-row-resize { background: var(--meldrift-table-handle); }
 .meldrift-table[data-editable="false"] :is(.meldrift-table-column-resize, .meldrift-table-row-resize, .meldrift-table-grip) { display: none; }
+
+/* Markdown cells (`markdown: true`): formats in the cells, and their syntax while a cell is edited. */
+.meldrift-table-editor p { margin: 0; }
+.meldrift-table [data-meldrift-soft-gap] { display: none; }
+.meldrift-table [data-meldrift-delimiter] { color: var(--meldrift-table-syntax); font-weight: normal; font-style: normal; text-decoration: none; background: none; }
+.meldrift-table :is(.meldrift-table-cell-text, .meldrift-table-column-name, .meldrift-table-editor) code { padding: 0 3px; border-radius: 4px; background: var(--meldrift-table-code-background); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
+.meldrift-table :is(.meldrift-table-cell-text, .meldrift-table-column-name, .meldrift-table-editor) mark { border-radius: 3px; background: var(--meldrift-table-highlight); color: inherit; }
+.meldrift-table :is(.meldrift-table-cell-text, .meldrift-table-column-name, .meldrift-table-editor) a { color: var(--meldrift-table-link); }

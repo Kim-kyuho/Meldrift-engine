@@ -2,7 +2,7 @@ import { renderBlocks } from './blocks.js';
 import { renderInline } from './inline.js';
 import { codeLanguages, createCodeLanguagePicker } from './code-language.js';
 import { importHTML } from './html.js';
-import { formatSyntax, serializeMarkdown } from './markdown.js';
+import { formatSyntax, serializeInlineMarkdown, serializeMarkdown } from './markdown.js';
 
 export interface EditorOptions {
   /** Initial Markdown. */
@@ -12,6 +12,11 @@ export interface EditorOptions {
   onChange?: (html: string) => void;
   /** Languages suggested below a code block. Any other name can still be typed. */
   codeLanguages?: readonly string[];
+  /**
+   * Edit inline Markdown only, such as a table cell: inline formats change as they are typed,
+   * block syntax stays text, Enter breaks the line, and Markdown uses newlines for line breaks.
+   */
+  inline?: boolean;
 }
 
 export interface Editor {
@@ -22,10 +27,15 @@ export interface Editor {
   /** Load stored HTML for editing; formats show Markdown syntax at the caret. */
   setHTML(html: string): void;
   exec(command: string, value?: string): boolean;
+  /** Break the line at the caret, as Shift+Enter does. */
+  insertLineBreak(): boolean;
   destroy(): void;
 }
 
 type Point = { path: number[]; offset: number };
+
+// The commands an inline editor runs; it has no blocks.
+const INLINE_COMMANDS = new Set(['bold', 'italic', 'underline', 'strikeThrough', 'code', 'highlight', 'link', 'clearFormat']);
 
 // Quotes, callouts and code blocks keep their rendered text without source markers.
 const UNREVEALED_SYNTAX = 'blockquote, pre, aside.callout';
@@ -40,6 +50,7 @@ function safeUrl(value: string): boolean {
 /** Attach the editor to an element in the browser. */
 export function createEditor(element: HTMLElement, options: EditorOptions = {}): Editor {
   const doc = element.ownerDocument;
+  const inline = options.inline === true;
   const previousAttributes = ['contenteditable', 'role', 'aria-multiline'].map(name => element.getAttribute(name));
   let composing = false;
   let destroyed = false;
@@ -158,9 +169,20 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       title.setAttribute('contenteditable', 'false');
     });
   }
+  /** One paragraph of inline Markdown. Newlines are line breaks, and a last empty line keeps its placeholder. */
+  function inlineParagraph(markdown: string): string {
+    const text = markdown.replace(/\r\n?/g, '\n').replace(/\0/g, '\uFFFD');
+    const content = renderInline(text.replace(/\n/g, '<br>'), { annotate: true });
+    const placeholder = !content || text.endsWith('\n') ? '<br>' : '';
+    return `<p>${content}${placeholder}</p>`;
+  }
   function setMarkdown(markdown: string) {
     // Annotated so that each format shows and keeps the syntax it was written with.
-    element.innerHTML = renderBlocks(markdown.replace(/\0/g, '\uFFFD'), { annotate: true }) || '<p><br></p>';
+    if (inline) {
+      element.innerHTML = inlineParagraph(markdown);
+    } else {
+      element.innerHTML = renderBlocks(markdown.replace(/\0/g, '\uFFFD'), { annotate: true }) || '<p><br></p>';
+    }
     enableTasks();
     undoStack = [];
     redoStack = [];
@@ -171,7 +193,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     clearEscapeCaretMarkers(copy, true);
     copy.querySelectorAll('[data-meldrift-delimiter]').forEach(node => node.remove());
     stripLineEditingMarkup(copy);
-    return serializeMarkdown(copy);
+    return inline ? serializeInlineMarkdown(copy) : serializeMarkdown(copy);
   }
   function setHTML(html: string) {
     element.replaceChildren(importHTML(html, doc));
@@ -704,7 +726,14 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   }
   function transform() {
     const range = selectionRange();
-    if (range) applyBlockRule(range) || applyDocumentRule(range) || applyInlineRule(range);
+    if (!range) {
+      return;
+    }
+    if (inline) {
+      applyInlineRule(range);
+    } else {
+      applyBlockRule(range) || applyDocumentRule(range) || applyInlineRule(range);
+    }
   }
   function insertText(text: string) {
     const range = selectionRange(true);
@@ -1163,6 +1192,9 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     // A format chosen on purpose stays.
     emptiedBlock = null;
     const action = commands[command];
+    if (inline && !INLINE_COMMANDS.has(command)) {
+      return false;
+    }
     if (!action || !selectionRange(true)) return false;
     const before = snapshot();
     if (!action(value)) return false;
@@ -1172,14 +1204,19 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     return true;
   }
 
-  // Typora's shortcuts, by key position so they work with any input language.
+  // Typora's shortcuts, except that a Mac strikes through, steps headings and makes
+  // blocks with Control and a letter. Keys go by position so they work with any input language.
   const mac = /Mac|iPhone|iPad|iPod/.test(doc.defaultView?.navigator.platform || doc.defaultView?.navigator.userAgent || '');
   const PLAIN_SHORTCUTS: Record<string, string> = {
     b: 'bold', i: 'italic', u: 'underline', k: 'link', Backslash: 'clearFormat',
     0: 'p', 1: 'h1', 2: 'h2', 3: 'h3', 4: 'h4', 5: 'h5', 6: 'h6',
-    Equal: 'headingUp', Minus: 'headingDown', BracketRight: 'indent', BracketLeft: 'outdent',
+    BracketRight: 'indent', BracketLeft: 'outdent',
   };
-  const MAC_BLOCK_SHORTCUTS: Record<string, string> = { q: 'blockquote', o: 'insertOrderedList', u: 'insertUnorderedList', x: 'taskList', c: 'codeBlock', Minus: 'hr' };
+  const HEADING_STEP_SHORTCUTS: Record<string, string> = { Equal: 'headingUp', Minus: 'headingDown' };
+  const MAC_CONTROL_SHORTCUTS: Record<string, string> = {
+    Backquote: 'code', t: 'strikeThrough', w: 'headingUp', e: 'headingDown',
+    q: 'blockquote', o: 'insertOrderedList', u: 'insertUnorderedList', x: 'taskList', c: 'codeBlock',
+  };
   // Browsers switch tabs with Command (Ctrl outside the Mac) and a digit before
   // the page sees the key, so headings also have Control digits on a Mac and
   // the keys Google Docs and Notion use.
@@ -1192,18 +1229,25 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : code;
     const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = event;
     if (mac) {
-      if (meta && !ctrl && alt && !shift) return MAC_BLOCK_SHORTCUTS[key] || HEADING_SHORTCUTS[key] || null;
-      if (meta && !ctrl && !alt && !shift) return PLAIN_SHORTCUTS[key] || null;
+      if (meta && !ctrl && alt && !shift) {
+        return key === 'Minus' ? 'hr' : HEADING_SHORTCUTS[key] || null;
+      }
+      if (meta && !ctrl && !alt && !shift) {
+        return PLAIN_SHORTCUTS[key] || null;
+      }
       // Highlight has no Typora shortcut; Command+Shift+Backquote is another inline code key.
-      if (meta && !ctrl && !alt && shift) return key === 'h' ? 'highlight' : key === 'Backquote' ? 'code' : null;
-      if (ctrl && !meta && !alt && key === 'Backquote') return shift ? 'strikeThrough' : 'code';
-      if (ctrl && !meta && !alt && !shift) return HEADING_SHORTCUTS[key] || null;
+      if (meta && !ctrl && !alt && shift) {
+        return key === 'h' ? 'highlight' : key === 'Backquote' ? 'code' : null;
+      }
+      if (ctrl && !meta && !alt && !shift) {
+        return MAC_CONTROL_SHORTCUTS[key] || HEADING_SHORTCUTS[key] || null;
+      }
       return null;
     }
     if (ctrl && !meta && alt && !shift) return HEADING_SHORTCUTS[key] || null;
     if (ctrl && !meta && shift && !alt && key === 'h') return 'highlight';
     if (ctrl && !meta && shift && !alt) return OTHER_BLOCK_SHORTCUTS[key] || null;
-    if (ctrl && !meta && !shift && !alt) return PLAIN_SHORTCUTS[key] || null;
+    if (ctrl && !meta && !shift && !alt) return PLAIN_SHORTCUTS[key] || HEADING_STEP_SHORTCUTS[key] || null;
     if (alt && shift && !ctrl && !meta && key === '5') return 'strikeThrough';
     return null;
   }
@@ -1776,6 +1820,10 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     } else if (input.inputType === 'historyUndo' || input.inputType === 'historyRedo') {
       event.preventDefault();
       history(input.inputType === 'historyRedo');
+    } else if (input.inputType === 'insertParagraph' && inline && !composing && !input.isComposing && event.cancelable) {
+      // An inline editor has one paragraph, so an Enter that reaches it breaks the line.
+      event.preventDefault();
+      insertUnformattedBreak();
     } else if (input.inputType === 'insertParagraph' && !composing && !input.isComposing && event.cancelable) {
       const range = selectionRange();
       if (range && canFinishCallout(range)) {
@@ -2307,6 +2355,10 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    // In an inline editor, a key the table holding it already handled is not an editing command.
+    if (inline && event.defaultPrevented) {
+      return;
+    }
     arrowEntry = null;
     // Keys that an IME consumes are not editing commands. Safari sends the
     // Enter that confirms a Japanese conversion after compositionend, with
@@ -2485,14 +2537,35 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     return true;
   }
 
+  /** Paste plain lines into an inline editor, breaking the line between them. */
+  function pasteLines(text: string) {
+    text.replace(/\r\n?/g, '\n').split('\n').forEach((line, index) => {
+      if (index > 0) {
+        insertUnformattedBreak();
+      }
+      if (line) {
+        remember();
+        insertText(line);
+      }
+    });
+    notify();
+  }
   function onPaste(event: ClipboardEvent) {
+    if (inline && event.defaultPrevented) {
+      return;
+    }
     event.preventDefault();
     const text = event.clipboardData?.getData('text/plain') || '';
     const range = selectionRange(true);
     const pre = range && (range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement)?.closest<HTMLElement>('pre');
-    const html = pre ? null : pastedHTML(event.clipboardData);
+    // An inline editor takes the text alone; pasted blocks would not fit in it.
+    const html = pre || inline ? null : pastedHTML(event.clipboardData);
     if (html && insertHTML(html)) return;
     if (!text) return;
+    if (inline && /[\r\n]/.test(text)) {
+      pasteLines(text);
+      return;
+    }
     if (pre) {
       insertCodeText(pre, text);
       return;
@@ -2537,6 +2610,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     getMarkdown,
     setHTML,
     exec,
+    insertLineBreak: insertUnformattedBreak,
     destroy() {
       if (destroyed) return;
       destroyed = true;

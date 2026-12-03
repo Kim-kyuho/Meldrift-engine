@@ -1,6 +1,7 @@
 import { createTableModel, TABLE_HEADER_ROW_ID, type CellRef, type TableChange, type TableModel, type TableModelOptions, type TableSelection } from './core.js';
 import { parseHTMLTable, parseTSV, toHTMLTable, toTSV } from './clipboard.js';
 import { createDefaultTableSource, TABLE_COLUMN_MIN_WIDTH, TABLE_ROW_MIN_HEIGHT, type TableColumn, type TableSource } from './source.js';
+import { createMarkdownCellEditor, createTextCellEditor, renderMarkdownCell } from './cell-editor.js';
 
 /** Width of the column of row checkboxes. */
 export const TABLE_SELECT_COLUMN_WIDTH = 40;
@@ -48,6 +49,11 @@ export interface TableOptions extends Omit<TableModelOptions, 'columnName'> {
   labels?: Partial<TableLabels>;
   /** Extra classes for the toolbar buttons. */
   buttonClassName?: string;
+  /**
+   * Cells and column names are inline Markdown, formatted as they are typed like a Meldrift memo:
+   * bold, italic, underline, strikethrough, highlight, code, links and the like. Block syntax stays text.
+   */
+  markdown?: boolean;
   onChange?: (source: TableSource, change: TableChange) => void;
   onSelectionChange?: (selection: TableSelection | null) => void;
 }
@@ -176,9 +182,10 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   root.append(scroller);
   // One editor for the whole table. It waits unseen in the selected cell, so
   // typing, IME composition and the clipboard start there, and shows when editing.
-  const editor = create('textarea', 'meldrift-table-editor');
-  editor.rows = 1;
-  editor.setAttribute('aria-label', labels.cellEditor);
+  const markdown = options.markdown === true;
+  const editor = markdown ? createMarkdownCellEditor(doc, onInput) : createTextCellEditor(doc, onInput);
+  editor.element.classList.add('meldrift-table-editor');
+  editor.element.setAttribute('aria-label', labels.cellEditor);
   container.append(root);
 
   const columns = new Map<string, ColumnView>();
@@ -191,6 +198,8 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   let movingEditor = false;
   let pointerType = '';
   let endDrag: (() => void) | null = null;
+  // What each cell text and column name shows, so only changed values are drawn again.
+  const shownValues = new WeakMap<HTMLElement, string>();
 
   // A cell, or a column name in the header row.
   const CELL = 'td.meldrift-table-cell, th.meldrift-table-column';
@@ -230,7 +239,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
 
   function updateColumn(column: TableColumn, count: number) {
     const { label, name, remove } = columns.get(column.id)!;
-    if (name.textContent !== column.name) name.textContent = column.name;
+    showValue(name, column.name);
     remove.setAttribute('aria-label', labels.deleteColumn(column.name));
     if (editable && count > 1) { if (remove.parentNode !== label) label.append(remove); }
     else remove.remove();
@@ -259,9 +268,20 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     return td;
   }
 
-  function setText(td: HTMLTableCellElement, value: string) {
-    const text = td.firstElementChild as HTMLElement;
-    if (text.textContent !== value) text.textContent = value;
+  function showValue(element: HTMLElement, value: string) {
+    if (shownValues.get(element) === value) {
+      return;
+    }
+    shownValues.set(element, value);
+    if (markdown) {
+      element.innerHTML = renderMarkdownCell(value);
+    } else {
+      element.textContent = value;
+    }
+  }
+
+  function showCell(td: HTMLTableCellElement, value: string) {
+    showValue(td.firstElementChild as HTMLElement, value);
   }
 
   function applyColumnWidths(preview?: Record<string, number>) {
@@ -309,10 +329,10 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
 
   /** Keep focus in the editor while it moves to another cell. */
   function moveEditor(move: () => void) {
-    const focused = doc.activeElement === editor;
+    const focused = editor.element.contains(doc.activeElement);
     movingEditor = true;
     try { move(); } finally { movingEditor = false; }
-    if (focused && editor.isConnected) editor.focus({ preventScroll: true });
+    if (focused && editor.element.isConnected) editor.element.focus({ preventScroll: true });
   }
 
   function render() {
@@ -341,7 +361,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
         const cells = source.columns.map(column => {
           let td = rowView.cells.get(column.id);
           if (!td) rowView.cells.set(column.id, td = createCell(column.id));
-          setText(td, row.cells[column.id] ?? '');
+          showCell(td, row.cells[column.id] ?? '');
           return td;
         });
         placeChildren(rowView.tr, cells, 1);
@@ -381,10 +401,10 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     }
     if (editing && (!selection || !sameCell(editing, selection.focus))) finishEditing(true);
     // Text left from preparing a copy is not typed text.
-    if (!editing && editor.value) editor.value = '';
+    if (!editing && editor.getValue()) editor.setValue('');
     moveEditor(() => {
-      if (!focus) editor.remove();
-      else if (editor.parentNode !== focus) focus.append(editor);
+      if (!focus) editor.element.remove();
+      else if (editor.element.parentNode !== focus) focus.append(editor.element);
     });
   }
 
@@ -400,8 +420,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   }
 
   function fitEditor() {
-    editor.style.height = '0';
-    editor.style.height = `${editor.scrollHeight}px`;
+    editor.fit(true);
   }
 
   /** Edit the selected cell: from its value, or from what was just typed over it. */
@@ -413,15 +432,17 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const td = cellElement(cell);
     if (!td) return;
     editing = { ...cell, original: model.getCell(cell.rowId, cell.columnId) };
-    editor.setAttribute('aria-label', isHeader(cell) ? labels.columnName : labels.cellEditor);
+    editor.element.setAttribute('aria-label', isHeader(cell) ? labels.columnName : labels.cellEditor);
     td.classList.add('is-editing');
     root.classList.add('is-editing');
+    if (!editor.element.contains(doc.activeElement)) {
+      editor.element.focus({ preventScroll: true });
+    }
     if (!replace) {
-      editor.value = editing.original;
-      editor.setSelectionRange(editor.value.length, editor.value.length);
+      editor.setValue(editing.original);
+      editor.placeCaretAtEnd();
     }
     fitEditor();
-    if (doc.activeElement !== editor) editor.focus({ preventScroll: true });
   }
 
   /** Stop editing, keeping the typed value or going back to the one before. */
@@ -431,8 +452,8 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     editing = null;
     cellElement(cell)?.classList.remove('is-editing');
     root.classList.remove('is-editing');
-    editor.value = '';
-    editor.style.height = '';
+    editor.setValue('');
+    editor.fit(false);
     if (!keep) model.setCell(cell.rowId, cell.columnId, original);
   }
 
@@ -456,6 +477,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (!editor.element.contains(event.target as Node)) return;
     // IME keys, including Safari's Enter that confirms a conversion after
     // compositionend, have keyCode 229. Chrome follows a Korean composition
     // ended by Enter with a plain Enter, which finishes the cell.
@@ -469,8 +491,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
         moveFocus(1, 0);
       } else if (event.key === 'Enter' && event.altKey) {
         event.preventDefault();
-        editor.setRangeText('\n', editor.selectionStart, editor.selectionEnd, 'end');
-        editor.dispatchEvent(new view.Event('input', { bubbles: true }));
+        editor.insertLineBreak();
       } else if (event.key === 'Escape') {
         event.preventDefault();
         finishEditing(false);
@@ -480,18 +501,22 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
       }
       return;
     }
+    // Until a cell is edited, keys with a modifier belong to the table and the browser, not to the cell editor.
+    if (command || event.altKey) {
+      event.stopPropagation();
+    }
     const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace(/^Key/, '').toLowerCase();
     if (command && (key === 'c' || key === 'x')) {
       // Let the browser copy; the copy event writes the cells.
       const range = model.getSelectedRange();
       if (range) {
-        editor.value = toTSV(model.getValues(range));
-        editor.select();
+        editor.setValue(toTSV(model.getValues(range)));
+        editor.selectAll();
       }
       return;
     }
     if (command && key === 'v') return;
-    if (editor.value) editor.value = '';
+    if (editor.getValue()) editor.setValue('');
     const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (arrows[event.key]) {
       event.preventDefault();
@@ -525,8 +550,13 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     if (!editing) startEditing(true);
     if (!editing) return;
     // A column name stays on one line, also when several lines are pasted into it.
-    if (isHeader(editing) && /[\r\n]/.test(editor.value)) editor.value = editor.value.replace(/\r?\n|\r/g, ' ');
-    model.setCell(editing.rowId, editing.columnId, editor.value);
+    let value = editor.getValue();
+    if (isHeader(editing) && /[\r\n]/.test(value)) {
+      value = value.replace(/\r?\n|\r/g, ' ');
+      editor.setValue(value);
+      editor.placeCaretAtEnd();
+    }
+    model.setCell(editing.rowId, editing.columnId, value);
     fitEditor();
   }
 
@@ -554,11 +584,11 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
       event.clipboardData.setData('text/html', toHTMLTable(values));
     }
     if (event.type === 'cut' && editable) model.clear(range);
-    view.setTimeout(() => { if (!editing) editor.value = ''; });
+    view.setTimeout(() => { if (!editing) editor.setValue(''); });
   }
 
   function onPaste(event: ClipboardEvent) {
-    if (editing || !editable || !event.clipboardData) return;
+    if (!editor.element.contains(event.target as Node) || editing || !editable || !event.clipboardData) return;
     event.preventDefault();
     const html = event.clipboardData.getData('text/html');
     let values = html ? parseHTMLTable(html, new view.DOMParser()) : null;
@@ -611,7 +641,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     const wasActive = !editing && !!selection && sameCell(selection.focus, cell) && sameCell(selection.anchor, cell);
     if (down.shiftKey && selection) model.select(selection.anchor, cell);
     else model.select(cell);
-    editor.focus({ preventScroll: true });
+    editor.element.focus({ preventScroll: true });
     const anchor = model.getSelection()!.anchor;
     let moved = false;
     trackPointer(down, event => {
@@ -747,32 +777,36 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     else {
       const td = cellAtTarget(target);
       // Touch keeps scrolling; a tap selects on click.
-      if (td && pointerType !== 'touch' && !(editing && target === editor)) selectCellsByPointer(event, td);
+      if (td && pointerType !== 'touch' && !(editing && editor.element.contains(target))) selectCellsByPointer(event, td);
     }
   }
 
   function onMouseDown(event: MouseEvent) {
     const target = event.target as Element;
-    if (editable && cellAtTarget(target) && !(editing && target === editor)) event.preventDefault();
+    if (editable && cellAtTarget(target) && !(editing && editor.element.contains(target))) event.preventDefault();
   }
 
   function onClick(event: MouseEvent) {
     const target = event.target as Element;
-    if (!editable || pointerType !== 'touch' || (editing && target === editor)) return;
+    // A link shown in a cell is part of its value: clicking selects the cell and does not leave the page.
+    if (target.closest('.meldrift-table-cell-text a, .meldrift-table-column-name a')) {
+      event.preventDefault();
+    }
+    if (!editable || pointerType !== 'touch' || (editing && editor.element.contains(target))) return;
     const td = cellAtTarget(target);
     if (!td) return;
     const cell = cellOf(td);
     const selection = model.getSelection();
     const wasActive = !editing && !!selection && sameCell(selection.focus, cell) && sameCell(selection.anchor, cell);
     model.select(cell);
-    editor.focus({ preventScroll: true });
+    editor.element.focus({ preventScroll: true });
     if (wasActive) startEditing(false);
   }
 
   function onDoubleClick(event: MouseEvent) {
     const target = event.target as Element;
     const td = cellAtTarget(target);
-    if (!editable || !td || target === editor) return;
+    if (!editable || !td || editor.element.contains(target)) return;
     model.select(cellOf(td));
     startEditing(false);
   }
@@ -785,14 +819,14 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
   scroller.addEventListener('mousedown', onMouseDown);
   scroller.addEventListener('click', onClick);
   scroller.addEventListener('dblclick', onDoubleClick);
-  editor.addEventListener('keydown', onKeyDown);
-  editor.addEventListener('input', onInput);
-  editor.addEventListener('compositionstart', onCompositionStart);
-  editor.addEventListener('compositionend', onCompositionEnd);
-  editor.addEventListener('blur', onBlur);
-  editor.addEventListener('copy', onCopy);
-  editor.addEventListener('cut', onCopy);
-  editor.addEventListener('paste', onPaste);
+  // The table hears keys and pastes before the cell editor, so the table's own keys never reach it.
+  root.addEventListener('keydown', onKeyDown, true);
+  root.addEventListener('paste', onPaste, true);
+  editor.element.addEventListener('compositionstart', onCompositionStart);
+  editor.element.addEventListener('compositionend', onCompositionEnd);
+  editor.element.addEventListener('blur', onBlur);
+  editor.element.addEventListener('copy', onCopy);
+  editor.element.addEventListener('cut', onCopy);
 
   const unsubscribe = model.subscribe(event => {
     switch (event.type) {
@@ -812,7 +846,7 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
             continue;
           }
           const td = cellElement(cell);
-          if (td) setText(td, model.getCell(cell.rowId, cell.columnId));
+          if (td) showCell(td, model.getCell(cell.rowId, cell.columnId));
         }
         break;
       }
@@ -866,12 +900,13 @@ export function createTable(container: HTMLElement, options: TableOptions = {}):
     focus() {
       if (!editable) return;
       if (!model.getSelection()) model.select({ row: 0, column: 0 });
-      editor.focus({ preventScroll: true });
+      editor.element.focus({ preventScroll: true });
     },
     destroy() {
       endDrag?.();
       resizeObserver?.disconnect();
       unsubscribe();
+      editor.destroy();
       root.remove();
     },
   };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileMarkdown } from '../dist/index.js';
+import { compileInlineMarkdown, compileMarkdown } from '../dist/index.js';
 
 test('empty input and line-ending normalization', () => {
   assert.equal(compileMarkdown(''), '');
@@ -76,4 +76,12 @@ test('unsafe URL variants do not become active links', () => {
 
 test('invalid input is rejected', () => {
   assert.throws(() => compileMarkdown(null), TypeError);
+});
+
+test('inline compilation formats text and leaves block syntax as text', () => {
+  const html = compileInlineMarkdown('# **굵게** `<b>코드</b>` [링크](https://example.com) - 목록');
+  assert.equal(html, '# <strong>굵게</strong> <code>&lt;b&gt;코드&lt;/b&gt;</code> <a href="https://example.com">링크</a> - 목록');
+  assert.equal(compileInlineMarkdown('a<br>**b**'), 'a<br><strong>b</strong>');
+  assert.equal(compileInlineMarkdown('<script>alert(1)</script> [x](javascript:alert(1))'), '&lt;script&gt;alert(1)&lt;/script&gt; [x](javascript:alert(1))');
+  assert.throws(() => compileInlineMarkdown(null), TypeError);
 });

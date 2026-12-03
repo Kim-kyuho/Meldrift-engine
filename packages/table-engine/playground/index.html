@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Meldrift Table Engine</title>
   <link rel="stylesheet" href="../style.css">
+  <!-- The engine imports the Markdown engine by name; this page loads it from the next folder. -->
+  <script type="importmap">{ "imports": { "@meldrift/markdown-engine": "../../markdown-engine/dist/index.js" } }</script>
   <style>
     body { margin: 0; padding: 24px; background: #f4f4f5; font-family: system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif; color: #262626; }
     h1 { margin: 0 0 4px; font-size: 20px; }
@@ -27,6 +29,7 @@
     <li>Enter · F2 · 더블클릭 · 선택된 셀 다시 클릭: 편집 · Enter: 완료 · Esc: 취소 · Shift+Enter / Alt+Enter: 셀 안 줄바꿈</li>
     <li>방향키 · Tab: 이동 · Delete: 지우기 · ⌘C / ⌘X / ⌘V: 엑셀 · 구글 시트와 복사·붙여넣기</li>
     <li>열 이름 왼쪽 ⋮ 드래그: 열 이동 · 체크박스 왼쪽 ⋮ 드래그: 행 이동 · 경계선 드래그: 너비 · 높이 조절</li>
+    <li>위 표는 <code>markdown: true</code>: <code>**굵게**</code> <code>*기울임*</code> <code>~~취소~~</code> <code>==형광==</code> <code>`코드`</code> <code>&lt;u&gt;밑줄&lt;/u&gt;</code> <code>[링크](https://…)</code>가 입력하는 동안 바뀝니다. ⌘B · ⌘I · ⌘U · ⌃T · ⌃` · ⌘⇧H · ⌘K도 메모와 같습니다</li>
   </ul>
 
   <section>

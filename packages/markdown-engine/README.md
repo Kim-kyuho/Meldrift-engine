@@ -49,25 +49,25 @@ editor.destroy();                 // 이벤트 핸들러 제거
 
 ### 단축키
 
-Typora와 같은 단축키입니다. 맥(아이패드 포함)과 그 밖의 환경에서 키가 다르며, 입력 언어와 상관없이 키 위치로 인식합니다(한글 입력 중에도 ⌘B). 서식 단축키는 한 번 더 누르면 서식이 꺼집니다. 선택한 글자가 없으면 커서가 있는 단어에 적용하고, 단어도 없으면 빈 서식을 만들어 기호(`** **`)를 보여 주고 입력을 기다립니다.
+Typora와 같은 단축키이고, 맥의 취소선, 제목 단계, 블록(인용문·목록·코드 블록) 단축키만 Control 조합입니다. 맥(아이패드 포함)과 그 밖의 환경에서 키가 다르며, 입력 언어와 상관없이 키 위치로 인식합니다(한글 입력 중에도 ⌘B). 서식 단축키는 한 번 더 누르면 서식이 꺼집니다. 선택한 글자가 없으면 커서가 있는 단어에 적용하고, 단어도 없으면 빈 서식을 만들어 기호(`** **`)를 보여 주고 입력을 기다립니다.
 
 | 기능 | 맥 | Windows·Linux | `exec` 명령 |
 | --- | --- | --- | --- |
 | 굵게 | ⌘B | Ctrl+B | `bold` |
 | 기울임 | ⌘I | Ctrl+I | `italic` |
 | 밑줄 | ⌘U | Ctrl+U | `underline` |
-| 취소선 | ⌃⇧\` | Alt+Shift+5 | `strikeThrough` |
+| 취소선 | ⌃T | Alt+Shift+5 | `strikeThrough` |
 | 인라인 코드 | ⌃\` 또는 ⌘⇧\` | Ctrl+Shift+\` | `code` |
 | 형광펜 (Typora에 없음) | ⌘⇧H | Ctrl+Shift+H | `highlight` |
 | 링크 | ⌘K | Ctrl+K | `link` |
 | 서식 지우기 | ⌘\ | Ctrl+\ | `clearFormat` |
 | 제목 1~6 / 문단 | ⌃1~6 / ⌃0 (또는 ⌘⌥1~6, ⌘1~6) | Ctrl+Alt+1~6 / Ctrl+Alt+0 (또는 Ctrl+1~6) | `h1`~`h6` / `p` |
-| 제목 한 단계 크게 / 작게 | ⌘= / ⌘- | Ctrl+= / Ctrl+- | `headingUp` / `headingDown` |
-| 인용문 | ⌘⌥Q | Ctrl+Shift+Q | `blockquote` |
-| 번호 목록 | ⌘⌥O | Ctrl+Shift+[ | `insertOrderedList` |
-| 글머리 목록 | ⌘⌥U | Ctrl+Shift+] | `insertUnorderedList` |
-| 할 일 목록 | ⌘⌥X | Ctrl+Shift+X | `taskList` |
-| 코드 블록 | ⌘⌥C | Ctrl+Shift+K | `codeBlock` |
+| 제목 한 단계 크게 / 작게 | ⌃W / ⌃E | Ctrl+= / Ctrl+- | `headingUp` / `headingDown` |
+| 인용문 | ⌃Q | Ctrl+Shift+Q | `blockquote` |
+| 번호 목록 | ⌃O | Ctrl+Shift+[ | `insertOrderedList` |
+| 글머리 목록 | ⌃U | Ctrl+Shift+] | `insertUnorderedList` |
+| 할 일 목록 | ⌃X | Ctrl+Shift+X | `taskList` |
+| 코드 블록 | ⌃C | Ctrl+Shift+K | `codeBlock` |
 | 구분선 | ⌘⌥- | Ctrl+Shift+- | `hr` |
 | 목록 들여쓰기 / 내어쓰기 | ⌘] / ⌘[ (목록에서 Tab / Shift+Tab) | Ctrl+] / Ctrl+[ | `indent` / `outdent` |
 | 되돌리기 / 다시 실행 | ⌘Z / ⌘⇧Z | Ctrl+Z / Ctrl+Shift+Z | |
@@ -114,6 +114,15 @@ import { compileMarkdown } from '@meldrift/markdown-engine';
 
 const html = compileMarkdown('# 안녕하세요\n\n**Meldrift**입니다.');
 // <h1 id="안녕하세요">안녕하세요</h1>\n<p><strong>Meldrift</strong>입니다.</p>
+```
+
+표 셀처럼 한 줄 안의 서식만 필요하면 `compileInlineMarkdown`을 씁니다. 굵게·링크·인라인 코드 등 인라인 문법만 HTML로 바꾸고, 제목·목록 같은 블록 문법은 글자로 남기며, 문단(`<p>`)으로 감싸지 않습니다. HTML 이스케이프와 링크 주소 검사는 `compileMarkdown`과 같습니다.
+
+```ts
+import { compileInlineMarkdown } from '@meldrift/markdown-engine';
+
+compileInlineMarkdown('# **굵게** `코드`');
+// # <strong>굵게</strong> <code>코드</code>
 ```
 
 ## 개발

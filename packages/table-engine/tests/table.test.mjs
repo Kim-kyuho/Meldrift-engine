@@ -307,6 +307,134 @@ test('cell text is shown as text, never as HTML', () => {
   assert.equal(cell(root, 0, 0).textContent, '<img src=x onerror="alert(1)">');
 });
 
+// Types into a Markdown cell editor as a browser does: beforeinput, the text, then input.
+function typeInto(window, element, text) {
+  const selection = window.getSelection();
+  if (!selection.rangeCount || !element.contains(selection.anchorNode)) {
+    const paragraph = element.querySelector('p') || element;
+    const range = window.document.createRange();
+    range.selectNodeContents(paragraph);
+    range.collapse(false);
+    if (paragraph.lastChild?.nodeName === 'BR') range.setStartBefore(paragraph.lastChild);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  for (const character of text) {
+    const before = new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: character });
+    element.dispatchEvent(before);
+    if (before.defaultPrevented) continue;
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    const node = range.startContainer;
+    if (node.nodeType === 3) {
+      node.insertData(range.startOffset, character);
+      selection.collapse(node, range.startOffset + 1);
+    } else {
+      const textNode = window.document.createTextNode(character);
+      range.insertNode(textNode);
+      selection.collapse(textNode, 1);
+    }
+    element.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertText', data: character }));
+  }
+  window.document.dispatchEvent(new window.Event('selectionchange'));
+}
+
+const markdownSource = () => ({
+  columns: [{ id: 'name', name: '**Name**', width: 160 }, { id: 'role', name: 'Role', width: 160 }],
+  rows: [
+    { id: 'row-1', cells: { name: '**Kyu**', role: 'line 1\n`code` [link](https://example.com)' } },
+    { id: 'row-2', cells: { name: 'Lee', role: 'User' } },
+  ],
+});
+
+test('markdown cells and column names show their inline Markdown, with line breaks', () => {
+  const { root, table } = setup({ markdown: true, source: markdownSource() });
+  const text = (row, column) => cell(root, row, column).querySelector('.meldrift-table-cell-text');
+  assert.equal(root.querySelector('span.meldrift-table-column-name').innerHTML, '<strong>Name</strong>');
+  assert.equal(text(0, 0).innerHTML, '<strong>Kyu</strong>');
+  assert.equal(text(0, 1).innerHTML, 'line 1<br><code>code</code> <a href="https://example.com">link</a>');
+  const next = markdownSource();
+  next.rows[1].cells.name = '==Park==';
+  table.setSource(next);
+  assert.equal(text(1, 0).innerHTML, '<mark>Park</mark>');
+});
+
+test('a markdown cell formats inline Markdown as it is typed and saves the Markdown', () => {
+  const { window, root, changes } = setup({ markdown: true });
+  click(window, cell(root, 1, 1));
+  const input = editor(root);
+  assert.equal(window.document.activeElement, input);
+  assert.equal(input.getAttribute('contenteditable'), 'true');
+  typeInto(window, input, '**굵게** *기울임* ~~취소~~ ==형광== `코드` <u>밑줄</u>');
+  assert.ok(cell(root, 1, 1).classList.contains('is-editing'));
+  assert.equal(input.querySelector('strong').textContent, '굵게');
+  assert.equal(input.querySelector('em').textContent, '기울임');
+  assert.equal(input.querySelector('del').textContent, '취소');
+  assert.equal(input.querySelector('mark').textContent, '형광');
+  assert.equal(input.querySelector('code').textContent, '코드');
+  assert.equal(input.querySelector('u').textContent, '밑줄');
+  assert.equal(last(changes).rows[1].cells.role, '**굵게** *기울임* ~~취소~~ ==형광== `코드` <u>밑줄</u>');
+  key(window, input, 'Enter');
+  assert.equal(root.querySelector('.is-editing'), null);
+  assert.equal(cell(root, 1, 1).querySelector('strong').textContent, '굵게');
+});
+
+test('editing a markdown cell starts from its Markdown, and block syntax stays text', () => {
+  const { window, root, changes } = setup({ markdown: true, source: markdownSource() });
+  click(window, cell(root, 0, 0));
+  key(window, editor(root), 'Enter');
+  assert.equal(editor(root).querySelector('strong').textContent, 'Kyu');
+  typeInto(window, editor(root), '!');
+  assert.equal(last(changes).rows[0].cells.name, '**Kyu**!');
+  key(window, editor(root), 'Escape');
+  assert.equal(cell(root, 0, 0).querySelector('.meldrift-table-cell-text').innerHTML, '<strong>Kyu</strong>');
+
+  click(window, cell(root, 1, 0));
+  typeInto(window, editor(root), '# 제목 - 목록');
+  assert.equal(editor(root).querySelector('h1, ul'), null);
+  key(window, editor(root), 'Enter');
+  assert.equal(last(changes).rows[1].cells.name, '# 제목 - 목록');
+});
+
+test('a markdown cell breaks lines with Shift+Enter and Alt+Enter', () => {
+  const { window, root, changes } = setup({ markdown: true });
+  click(window, cell(root, 0, 0));
+  typeInto(window, editor(root), '하나');
+  const lineBreak = new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertLineBreak' });
+  editor(root).dispatchEvent(lineBreak);
+  typeInto(window, editor(root), '둘');
+  key(window, editor(root), 'Enter', { altKey: true });
+  typeInto(window, editor(root), '셋');
+  assert.equal(last(changes).rows[0].cells.name, '하나\n둘\n셋');
+});
+
+test('before a markdown cell is edited, its keys with a modifier are the table\'s, and copying still works', () => {
+  const { window, root, changes } = setup({ markdown: true });
+  click(window, cell(root, 0, 0));
+  key(window, editor(root), 'b', { ctrlKey: true, code: 'KeyB' });
+  assert.equal(root.querySelector('.is-editing'), null);
+  assert.equal(changes.length, 0);
+  key(window, editor(root), 'c', { ctrlKey: true, code: 'KeyC' });
+  const written = clipboardEvent(window, editor(root), 'copy');
+  assert.equal(written['text/plain'], 'Kyu');
+});
+
+test('a link shown in a cell selects the cell and does not leave the page, also when read-only', () => {
+  const linked = () => ({ columns: [{ id: 'name', name: 'Name' }], rows: [{ id: 'row-1', cells: { name: '[Kyu](https://example.com)' } }] });
+  for (const editable of [true, false]) {
+    const { window, root } = setup({ markdown: true, editable, source: linked() });
+    const link = cell(root, 0, 0).querySelector('a');
+    if (editable) {
+      click(window, link);
+      assert.ok(cell(root, 0, 0).classList.contains('is-active'));
+    }
+    const event = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  }
+});
+
 test('setting the table from outside updates the cells in place without onChange', () => {
   const { root, table, changes } = setup();
   const firstRow = root.querySelector('tbody tr');

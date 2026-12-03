@@ -1,6 +1,6 @@
 # Meldrift Table Engine
 
-Meldrift 테이블 카드에서 쓰는 표 편집 엔진입니다. React·Vue·TanStack Table 없이 TypeScript와 브라우저 표준 API만으로 동작하는 ESM 패키지이고, 런타임 의존성이 없습니다. 화면 편집기는 브라우저 DOM이 필요하며, 데이터 모델(Core)은 DOM 없이 Node.js에서도 쓸 수 있습니다.
+Meldrift 테이블 카드에서 쓰는 표 편집 엔진입니다. React·Vue·TanStack Table 없이 TypeScript와 브라우저 표준 API로 동작하는 ESM 패키지입니다. Markdown 셀(`markdown: true`)은 `@meldrift/markdown-engine`을 씁니다. 화면 편집기는 브라우저 DOM이 필요하며, 데이터 모델(Core)은 DOM 없이 Node.js에서도 쓸 수 있습니다.
 
 - 셀 선택(클릭, 드래그, Shift+클릭)과 스프레드시트식 편집. 열 이름 행도 셀처럼 선택·복사·붙여넣기
 - 행·열 추가, 삭제, 드래그 이동
@@ -50,8 +50,24 @@ table.destroy();            // 요소와 이벤트 핸들러 제거
 | `minRowHeight` | `37` | 행 최소 높이 |
 | `labels` | 영어 | 버튼과 접근성 이름 (`addRow`, `addColumn`, `columnName`(열 이름을 편집할 때 입력칸 이름), `newColumn(n)` 등) |
 | `buttonClassName` | | 툴바 버튼에 더할 클래스 |
+| `markdown` | `false` | 셀과 열 이름을 인라인 Markdown으로, 입력하는 동안 서식을 바꿈. 아래 [Markdown 셀](#markdown-셀) 참고 |
 | `onChange(source, change)` | | 저장할 데이터가 바뀔 때. `change.type`은 `cells`, `structure`, `column-name`, `column-width`, `row-height` |
 | `onSelectionChange(selection)` | | 셀 선택이 바뀔 때 |
+
+### Markdown 셀
+
+`markdown: true`이면 셀과 열 이름이 인라인 Markdown입니다. 셀 편집기가 Meldrift 메모와 같은 편집기(`@meldrift/markdown-engine`의 inline 모드)라서, 닫는 기호를 입력하면 바로 서식이 되고 커서가 있는 서식의 기호만 회색으로 보입니다. 인라인 단축키(⌘B, ⌘I, ⌘U, ⌃T, ⌃\`, ⌘⇧H, ⌘K 등)도 메모와 같습니다.
+
+```ts
+createTable(element, { source, markdown: true });
+```
+
+- 문법: 굵게, 기울임, 밑줄(`<u>`), 취소선, 형광펜, 인라인 코드, 링크, 위·아래 첨자, 이모지, `<br>`. 제목·목록 같은 블록 문법은 글자로 남습니다.
+- 편집하지 않는 셀도 같은 문법을 HTML로 보여 줍니다. 셀 안 줄바꿈은 GFM 표처럼 `<br>`로 그립니다.
+- 데이터는 Markdown 원문(`**굵게**`, 줄바꿈 `\n`)입니다. 복사·붙여넣기와 `tableSourceToMarkdown`도 원문을 씁니다.
+- 표의 키(Enter, Shift+Enter, Alt+Enter, Esc, Tab, 방향키)는 그대로입니다. 셀을 선택만 한 상태의 수정키 조합은 편집을 시작하지 않습니다.
+- 셀 안 링크는 눌러도 이동하지 않고 셀을 선택합니다. 읽기 전용일 때도 같습니다.
+- 서식과 기호 색은 `style.css`의 변수(`--meldrift-table-syntax`, `--meldrift-table-link`, `--meldrift-table-code-background`, `--meldrift-table-highlight`)로 바꿉니다.
 
 ## 데이터 형식
 

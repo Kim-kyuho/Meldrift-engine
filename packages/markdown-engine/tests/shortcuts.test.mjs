@@ -167,6 +167,21 @@ test('Ctrl+= and Ctrl+- step the heading level', () => {
   assert.equal(editor.getMarkdown(), '제목\n');
 });
 
+test('on a Mac Control+W and Control+E step the heading level, not Command+= and Command+-', () => {
+  const { window, element, editor } = setup('제목', 'MacIntel');
+  select(window, element, '제목', 0, 0);
+  assert.equal(press(window, element, 'Equal', { metaKey: true }).defaultPrevented, false);
+  assert.equal(press(window, element, 'Minus', { metaKey: true }).defaultPrevented, false);
+  assert.equal(editor.getMarkdown(), '제목\n');
+  press(window, element, 'KeyW', { ctrlKey: true });
+  press(window, element, 'KeyW', { ctrlKey: true });
+  assert.equal(editor.getMarkdown(), '##### 제목\n');
+  press(window, element, 'KeyE', { ctrlKey: true });
+  assert.equal(editor.getMarkdown(), '###### 제목\n');
+  press(window, element, 'KeyE', { ctrlKey: true });
+  assert.equal(editor.getMarkdown(), '제목\n');
+});
+
 test('Ctrl+Shift+Q quotes a paragraph and unquotes it', () => {
   const { window, element, editor } = setup('인용');
   select(window, element, '인용', 1, 1);
@@ -246,16 +261,45 @@ test('on a Mac the shortcuts use Command, Command+Option and Control', () => {
   assert.equal(editor.getMarkdown(), 'a `b` c\n');
   press(window, element, 'Backquote', { metaKey: true, shiftKey: true });
   select(window, element, 'b');
-  press(window, element, 'Backquote', { ctrlKey: true, shiftKey: true });
+  // Control+T strikes through; Control+Shift+` is not a shortcut on a Mac.
+  assert.equal(press(window, element, 'Backquote', { ctrlKey: true, shiftKey: true }).defaultPrevented, false);
+  press(window, element, 'KeyT', { ctrlKey: true });
   assert.equal(editor.getMarkdown(), 'a ~~b~~ c\n');
-  press(window, element, 'Backquote', { ctrlKey: true, shiftKey: true });
+  press(window, element, 'KeyT', { ctrlKey: true });
   select(window, element, 'b');
   press(window, element, 'KeyH', { metaKey: true, shiftKey: true });
   assert.equal(editor.getMarkdown(), 'a ==b== c\n');
-  press(window, element, 'KeyQ', { metaKey: true, altKey: true });
+  assert.equal(press(window, element, 'KeyQ', { metaKey: true, altKey: true }).defaultPrevented, false);
+  press(window, element, 'KeyQ', { ctrlKey: true });
   assert.equal(editor.getMarkdown(), '> a ==b== c\n');
   press(window, element, 'Digit3', { metaKey: true });
   assert.equal(editor.getMarkdown(), '> ### a ==b== c\n');
+});
+
+test('on a Mac Control and a letter make blocks, and Command+Option+- adds a rule', () => {
+  const { window, element, editor } = setup('하나', 'MacIntel');
+  const block = code => press(window, element, code, { ctrlKey: true });
+  select(window, element, '하나', 1, 1);
+  block('KeyU');
+  assert.equal(editor.getMarkdown(), '- 하나\n');
+  block('KeyO');
+  assert.equal(editor.getMarkdown(), '1. 하나\n');
+  block('KeyX');
+  assert.equal(editor.getMarkdown(), '1. [ ] 하나\n');
+  block('KeyX');
+  assert.equal(editor.getMarkdown(), '하나\n');
+  select(window, element, '하나', 0, 0);
+  block('KeyC');
+  assert.equal(editor.getMarkdown(), '```\n하나\n```\n');
+  block('KeyC');
+  assert.equal(editor.getMarkdown(), '하나\n');
+  for (const code of ['KeyQ', 'KeyC', 'KeyO', 'KeyU', 'KeyX']) {
+    assert.equal(press(window, element, code, { metaKey: true, altKey: true }).defaultPrevented, false, code);
+  }
+  assert.equal(editor.getMarkdown(), '하나\n');
+  select(window, element, '하나', 0, 0);
+  press(window, element, 'Minus', { metaKey: true, altKey: true });
+  assert.equal(editor.getMarkdown(), '하나\n\n---\n\n<br>\n');
 });
 
 test('the keys work with a Korean input source, by key position', () => {
