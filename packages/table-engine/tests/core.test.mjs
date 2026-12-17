@@ -38,6 +38,8 @@ test('Markdown and HTML output escape cell text', () => {
     '| Name | Role |\n| --- | --- |\n| Kyu | Admin |');
   assert.match(tableSourceToMarkdown({ columns: [{ id: 'a', name: 'A|B' }, { id: 'b', name: 'B' }], rows: [{ id: 'r', cells: { a: 'first\nsecond|third' } }] }),
     /\| first<br>second\\\|third \|  \|/);
+  assert.match(tableSourceToMarkdown({ columns: [{ id: 'a', name: 'A' }], rows: [{ id: 'r', cells: { a: 'a\\|b' } }] }),
+    /\| a\\\\\\\|b \|/);
   assert.equal(tableSourceToHTML({ columns: [{ id: 'a', name: '<A>' }], rows: [{ id: 'r', cells: { a: '<img src=x onerror=alert(1)>\n"q"' } }] }),
     '<table><thead><tr><th>&#60;A&#62;</th></tr></thead><tbody><tr><td>&#60;img src=x onerror=alert(1)&#62;<br>&#34;q&#34;</td></tr></tbody></table>');
 });

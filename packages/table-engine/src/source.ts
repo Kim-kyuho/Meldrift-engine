@@ -70,7 +70,7 @@ export function parseTableSource(value: unknown): TableSource | null {
   return { columns, rows };
 }
 
-const escapeMarkdownCell = (value: string) => value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+const escapeMarkdownCell = (value: string) => value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
 
 /** A GitHub-flavored Markdown table. */
 export function tableSourceToMarkdown(source: TableSource): string {
