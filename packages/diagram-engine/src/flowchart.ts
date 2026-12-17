@@ -60,7 +60,6 @@ const SHAPES: Array<[string, string[]]> = [
 
 const SKIPPED = /^\s*(?:%%|subgraph\b|end\b|direction\b|classDef\b|class\b|style\b|linkStyle\b|click\b|accTitle\b|accDescr\b|title\b|---\s*$)/;
 const DECLARATION = /^\s*(?:flowchart|graph|swimlane-beta)\b/;
-const TEXT_LINK = /^([<ox]?)(--|==|-\.)\s+([^|\n]+?)\s+(-{2,}[>ox]?|={2,}[>ox]?|\.-+[>ox]?)/;
 const LINK = /^([<ox]?(?:-{2,}[>ox]?|={2,}[>ox]?|-\.+-[>ox]?|~~~))(?:\s*\|([^|\n]*)\|)?/;
 
 const isIdChar = (character: string) => /[\wÀ-￿]/.test(character);
@@ -97,9 +96,45 @@ function readShape(text: string, at: number): { end: number; label: { start: num
   return { end: found[0] + found[1], label: { start: at + open.length, end: found[0] }, object: open === '@{' };
 }
 
-function opOfTextLink(match: RegExpExecArray): string {
-  const end = match[4];
-  return match[1] + (end.startsWith('.') ? `-${end}` : end);
+type TextLinkMatch = { text: string; op: string; label: string };
+
+function readTextLink(text: string): TextLinkMatch | null {
+  let at = 0;
+  if (text[at] === '<' || text[at] === 'o' || text[at] === 'x') at++;
+  const prefix = text.slice(0, at);
+  let start = '';
+  if (text.startsWith('--', at) || text.startsWith('==', at)) start = text.slice(at, at + 2);
+  else if (text.startsWith('-.', at)) start = '-.';
+  else return null;
+  at += start.length;
+  if (text[at] !== ' ' && text[at] !== '\t') return null;
+  while (text[at] === ' ' || text[at] === '\t') at++;
+  const labelStart = at;
+  for (; at < text.length; at++) {
+    if (text[at] !== ' ' && text[at] !== '\t') continue;
+    let arrowAt = at;
+    while (text[arrowAt] === ' ' || text[arrowAt] === '\t') arrowAt++;
+    let end = '';
+    if (text[arrowAt] === '.') {
+      let dot = arrowAt + 1;
+      if (text[dot] !== '-') continue;
+      while (text[dot] === '-') dot++;
+      end = text.slice(arrowAt, dot);
+      if (text[dot] === '>' || text[dot] === 'o' || text[dot] === 'x') end += text[dot];
+    } else if (text[arrowAt] === '-' || text[arrowAt] === '=') {
+      const char = text[arrowAt];
+      let after = arrowAt;
+      while (text[after] === char) after++;
+      if (after - arrowAt < 2) continue;
+      end = text.slice(arrowAt, after);
+      if (text[after] === '>' || text[after] === 'o' || text[after] === 'x') end += text[after];
+    }
+    if (!end) continue;
+    const label = text.slice(labelStart, at).trimEnd();
+    if (label.includes('|') || label.includes('\n')) continue;
+    return { text: text.slice(0, arrowAt + end.length), op: prefix + (end.startsWith('.') ? `-${end}` : end), label };
+  }
+  return null;
 }
 
 /** The nodes and edges written in a Flowchart or Swimlanes source, in order. */
@@ -170,11 +205,11 @@ function parseStatements(source: string): { nodes: FlowNodeRef[]; edges: FlowEdg
       pending = null;
       skipSpaces();
       const rest = line.slice(index);
-      const textLink = TEXT_LINK.exec(rest);
+      const textLink = readTextLink(rest);
       const link = textLink ? null : LINK.exec(rest);
       if (textLink) {
-        pending = { start: base + index, end: base + index + textLink[0].length, op: opOfTextLink(textLink), label: textLink[3] };
-        index += textLink[0].length;
+        pending = { start: base + index, end: base + index + textLink.text.length, op: textLink.op, label: textLink.label };
+        index += textLink.text.length;
       } else if (link) {
         pending = { start: base + index, end: base + index + link[0].length, op: link[1], label: link[2] ?? null };
         index += link[0].length;
@@ -270,10 +305,15 @@ export function deleteFlowchartNode(source: string, id: string): string {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   next = next.split('\n').flatMap(line => {
     if (new RegExp(`^\\s*(?:style|click)\\s+${escaped}(?:\\s|$)`).test(line)) return [];
-    const classLine = /^(\s*class\s+)([^\s]+)(\s+.*)$/.exec(line);
-    if (classLine) {
-      const ids = classLine[2].split(',').filter(item => item !== id);
-      return ids.length ? [`${classLine[1]}${ids.join(',')}${classLine[3]}`] : [];
+    const trimmed = line.trimStart();
+    if (/^class\s/i.test(trimmed)) {
+      const prefixLength = line.length - trimmed.length;
+      const rest = trimmed.slice(trimmed.search(/\s/) + 1).trimStart();
+      const separator = rest.search(/\s/);
+      const idsText = separator === -1 ? rest : rest.slice(0, separator);
+      const suffix = separator === -1 ? '' : rest.slice(separator);
+      const ids = idsText.split(',').filter(item => item !== id);
+      return ids.length ? [`${line.slice(0, prefixLength + 5)} ${ids.join(',')}${suffix}`] : [];
     }
     return [line];
   }).join('\n');

@@ -19,7 +19,7 @@ export function formatSyntax(node: Element): [string, string] | null {
       const href = node.getAttribute('href');
       if (href === null) return null;
       const title = node.getAttribute('title');
-      return ['[', `](${href}${title === null ? '' : ` "${title.replace(/"/g, '\\"')}"`})`];
+      return ['[', `](${href}${title === null ? '' : ` "${title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`})`];
     }
     case 'SUB': return ['~', '~'];
     case 'SUP': return ['^', '^'];
