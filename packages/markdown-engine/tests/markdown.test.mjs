@@ -106,7 +106,14 @@ test('text that looks like Markdown stays text', () => {
   const { editor } = setup({ html: '<p>*별* a==b :smile: [x] 1. 항목 &lt;u&gt;</p><p># 제목 아님</p><p>1. 목록 아님</p><p>- 목록 아님</p><p>&gt; 인용 아님</p>' });
   const html = compileMarkdown(editor.getMarkdown());
   assert.doesNotMatch(html, /<(em|strong|mark|h1|ol|ul|blockquote|u)\b/);
-  assert.equal(html.replace(/<[^>]+>|\n/g, ''), '*별* a==b :smile: [x] 1. 항목 &lt;u&gt;# 제목 아님1. 목록 아님- 목록 아님&gt; 인용 아님');
+  assert.equal(new JSDOM(html).window.document.body.textContent.replace(/\n/g, ''), '*별* a==b :smile: [x] 1. 항목 <u># 제목 아님1. 목록 아님- 목록 아님> 인용 아님');
+});
+
+test('a link title ending in a backslash keeps the link', () => {
+  const { editor } = setup({ html: '<p><a href="https://a.com" title="end\\">x</a></p>' });
+  const markdown = editor.getMarkdown();
+  assert.equal(markdown, '[x](https://a.com "end\\\\")\n');
+  assert.match(compileMarkdown(markdown), /<a href="https:\/\/a.com" title="end\\">x<\/a>/);
 });
 
 test('saved HTML can be written as Markdown', () => {

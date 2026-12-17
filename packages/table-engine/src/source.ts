@@ -70,7 +70,10 @@ export function parseTableSource(value: unknown): TableSource | null {
   return { columns, rows };
 }
 
-const escapeMarkdownCell = (value: string) => value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+// GFM reads backslashes in pairs, so the backslashes right before a pipe are doubled to keep the cell whole.
+const escapeMarkdownCell = (value: string) => value
+  .replace(/\\+\|?|\|/g, run => run.endsWith('|') ? `${run.slice(0, -1).repeat(2)}\\|` : run)
+  .replace(/\r?\n/g, '<br>');
 
 /** A GitHub-flavored Markdown table. */
 export function tableSourceToMarkdown(source: TableSource): string {

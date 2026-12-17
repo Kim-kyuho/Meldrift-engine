@@ -42,6 +42,11 @@ test('Markdown and HTML output escape cell text', () => {
     '<table><thead><tr><th>&#60;A&#62;</th></tr></thead><tbody><tr><td>&#60;img src=x onerror=alert(1)&#62;<br>&#34;q&#34;</td></tr></tbody></table>');
 });
 
+test('a backslash before a pipe does not split the Markdown cell', () => {
+  assert.equal(tableSourceToMarkdown({ columns: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], rows: [{ id: 'r', cells: { a: 'a\\|b', b: 'c\\\\|d' } }] }),
+    '| A | B |\n| --- | --- |\n| a\\\\\\|b | c\\\\\\\\\\|d |');
+});
+
 test('cell edits make a new table and share unchanged rows', () => {
   const model = createTableModel(saved());
   const before = model.getSource();

@@ -47,11 +47,14 @@ export function parseTSV(text: string): string[][] {
   return rows;
 }
 
+// Spreadsheets run a pasted value that starts with = + - or @ as a formula, so it is marked as text.
+const asText = (value: string) => /^[=+\-@]/.test(value) ? `'${value}` : value;
+
 const quoteTSV = (value: string) => /[\t\n\r]|^"/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 
 /** Tab separated text that spreadsheets paste back into the same cells. */
 export function toTSV(values: string[][]): string {
-  return values.map(row => row.map(quoteTSV).join('\t')).join('\n');
+  return values.map(row => row.map(value => quoteTSV(asText(value))).join('\t')).join('\n');
 }
 
 /** An HTML table for the clipboard; Excel keeps line breaks inside the cell. */
@@ -91,7 +94,8 @@ export function parseHTMLTable(html: string, parser: DOMParser = new DOMParser()
     for (const cell of Array.from(tableRow.cells)) {
       while (row[column] !== undefined) column++;
       const value = cellText(cell).replace(/ /g, ' ').replace(/^[ \n]+|[ \n]+$/g, '').replace(/ *\n */g, '\n');
-      const colSpan = Math.max(1, cell.colSpan || 1), rowSpan = Math.max(1, cell.rowSpan || 1);
+      // A row span past the last row ends there, as browsers draw it, so a large span cannot fill memory.
+      const colSpan = Math.max(1, cell.colSpan || 1), rowSpan = Math.min(Math.max(1, cell.rowSpan || 1), table.rows.length - rowIndex);
       for (let down = 0; down < rowSpan; down++) {
         const target = rows[rowIndex + down] ||= [];
         for (let across = 0; across < colSpan; across++) target[column + across] = down || across ? '' : value;

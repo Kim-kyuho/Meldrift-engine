@@ -18,7 +18,7 @@ const VIEW_KEY = '@view';
 
 export const LAYOUT_COMMENT = '%% meldrift-layout:';
 
-const layoutLine = /^[ \t]*%%[ \t]*meldrift-layout:[ \t]*(.*?)[ \t]*$/;
+const layoutLine = /^[ \t]*%%[ \t]*meldrift-layout:(.*)$/;
 
 function parseLayout(json: string): { offsets: NodeOffsets; view?: LayoutView } {
   try {
@@ -48,7 +48,7 @@ export function readLayout(source: string): { body: string; offsets: NodeOffsets
   const kept = lines.filter(line => {
     const match = layoutLine.exec(line.replace(/\r$/, ''));
     if (!match) return true;
-    const layout = parseLayout(match[1]);
+    const layout = parseLayout(match[1].trim());
     offsets = { ...offsets, ...layout.offsets };
     view = layout.view ?? view;
     return false;

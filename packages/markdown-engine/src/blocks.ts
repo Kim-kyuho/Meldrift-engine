@@ -4,6 +4,9 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+const calloutKinds = ['note', 'tip', 'important', 'warning', 'caution'];
+const calloutLine = new RegExp(`^\\[!(${calloutKinds.join('|')})\\][ \\t]*$`, 'i');
+
 type ListMarker = { indent: number; ordered: boolean; start: number; content: string; width: number };
 
 function listMarker(line: string): ListMarker | null {
@@ -35,7 +38,14 @@ function normalizeLabel(value: string): string {
 }
 
 function plainText(html: string): string {
-  return html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, match => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" }[match] || match));
+  // Removing a tag can join two halves into a new tag, so remove until none is left.
+  let text = html;
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<[^>]*>/g, '');
+  } while (text !== previous);
+  return text.replace(/&(?:amp|lt|gt|quot|#39);/g, match => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" }[match] || match));
 }
 
 function headingHtml(level: number, body: string, ctx: Context): string {
@@ -57,7 +67,9 @@ function startsBlock(lines: string[], index: number): boolean {
     Boolean(fence(line)) || isRule(line) || Boolean(listMarker(line)) || /^ {0,3}\[toc\][ \t]*$/i.test(line);
 }
 
-function renderLines(lines: string[], ctx: Context): string {
+function renderLines(lines: string[], ctx: Context, depth = 0): string {
+  // Quotes and lists nested deeper than this stay text, as inline formats do past the same depth.
+  if (depth > 32) return `<p>${escapeHtml(lines.join('\n'))}</p>`;
   const blocks: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -114,12 +126,13 @@ function renderLines(lines: string[], ctx: Context): string {
         if (!match) break;
         quote.push(match[1]); i++;
       }
-      const callout = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i.exec(quote[0] || '');
-      if (callout) {
-        const kind = callout[1].toLowerCase();
+      const callout = calloutLine.exec(quote[0] || '');
+      // The kind written to the output comes from the list, not from the input.
+      const kind = callout && calloutKinds.find(name => name === callout[1].toLowerCase());
+      if (kind) {
         const title = kind[0].toUpperCase() + kind.slice(1);
-        blocks.push(`<aside class="callout callout-${kind}">\n<p class="callout-title">${title}</p>\n${renderLines(quote.slice(1), ctx)}\n</aside>`);
-      } else blocks.push(`<blockquote>\n${renderLines(quote, ctx)}\n</blockquote>`);
+        blocks.push(`<aside class="callout callout-${kind}">\n<p class="callout-title">${title}</p>\n${renderLines(quote.slice(1), ctx, depth + 1)}\n</aside>`);
+      } else blocks.push(`<blockquote>\n${renderLines(quote, ctx, depth + 1)}\n</blockquote>`);
       continue;
     }
 
@@ -148,7 +161,7 @@ function renderLines(lines: string[], ctx: Context): string {
           if (indentation >= marker.width) { itemLines.push(lines[i].slice(marker.width)); i++; continue; }
           break;
         }
-        const content = renderLines(itemLines, ctx);
+        const content = renderLines(itemLines, ctx, depth + 1);
         const checkbox = `<input type="checkbox" disabled${task && task[1] !== ' ' ? ' checked' : ''}>`;
         items.push(task ? (content ? content.replace(/^<p>/, `<p>${checkbox} `) : `<p>${checkbox}</p>`) : content);
       }

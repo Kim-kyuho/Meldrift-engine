@@ -376,7 +376,7 @@ export function planPaletteInsert(source: string, cursor: number, item: PaletteI
     snippet = snippet.replace('$FRAME', String(frame).padStart(2, '0'));
   }
   if (snippet.includes('$RADAR')) {
-    const axes = [...body.matchAll(/^\s*axis\s+(.+)$/gm)].reduce((count, match) => count + match[1].split(',').length, 0);
+    const axes = [...body.matchAll(/^\s*axis\s+(\S.*)$/gm)].reduce((count, match) => count + match[1].split(',').length, 0);
     snippet = snippet.replace('$RADAR', Array(Math.max(1, axes)).fill('5').join(', '));
   }
   const lines = snippet.split('\n');

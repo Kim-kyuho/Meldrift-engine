@@ -68,6 +68,10 @@ export function safeStyle(value: string): string | null {
   return output.length ? output.join('; ') : null;
 }
 
+// HTML only for formats that Markdown has no syntax for.
+const htmlFormats = ['u', 'small', 'sup', 'sub', 'kbd', 'ruby', 'rt'];
+const htmlFormatOpening = new RegExp(`^<(${htmlFormats.join('|')})\\s*>`, 'i');
+
 /** Find a matching same-name closing tag, allowing nested elements of that name. */
 function htmlClosing(input: string, tag: string, start: number): { index: number; end: number } | null {
   const re = new RegExp(`<\\/?${tag}(?=[\\s>/])[^>]*>`, 'gi');
@@ -81,14 +85,16 @@ function htmlClosing(input: string, tag: string, start: number): { index: number
   return null;
 }
 
-function closingBracket(input: string, start: number): number {
-  let depth = 0;
-  for (let i = start; i < input.length; i++) {
+/** The matching `]` of each `[`, found in one pass so that many brackets stay fast. */
+function closingBrackets(input: string): Map<number, number> {
+  const closing = new Map<number, number>();
+  const opened: number[] = [];
+  for (let i = 0; i < input.length; i++) {
     if (input[i] === "\\") { i++; continue; }
-    if (input[i] === "[") depth++;
-    if (input[i] === "]" && --depth === 0) return i;
+    if (input[i] === "[") opened.push(i);
+    if (input[i] === "]" && opened.length) closing.set(opened.pop()!, i);
   }
-  return -1;
+  return closing;
 }
 
 function readDestination(input: string, start: number): { end: number; url: string; title?: string } | null {
@@ -148,6 +154,8 @@ export function renderInline(input: string, options: InlineOptions = {}): string
 
 function render(input: string, depth: number, allowLinks: boolean, options: InlineOptions): string {
   if (depth > 32) return escapeHtml(input);
+  let brackets: Map<number, number> | null = null;
+  const closingBracket = (start: number) => (brackets ??= closingBrackets(input)).get(start) ?? -1;
   let output = "";
   for (let i = 0; i < input.length;) {
     const ch = input[i];
@@ -193,10 +201,10 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
       }
       const br = /^<br\s*\/?>/i.exec(rest);
       if (br) { output += '<br>'; i += br[0].length; continue; }
-      // HTML only for formats that Markdown has no syntax for.
-      const opening = /^<(u|small|sup|sub|kbd|ruby|rt)\s*>/i.exec(rest);
+      const opening = htmlFormatOpening.exec(rest);
       const span = /^<span\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')\s*>/i.exec(rest);
-      const tag = opening?.[1].toLowerCase() || (span ? 'span' : '');
+      // The tag name written to the output comes from the list, not from the input.
+      const tag = (opening && htmlFormats.find(name => name === opening[1].toLowerCase())) || (span ? 'span' : '');
       if (tag) {
         const source = opening?.[0] || span![0];
         const style = span ? safeStyle(span[1] ?? span[2]) : null;
@@ -215,17 +223,17 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
     const image = ch === "!" && input[i + 1] === "[";
     if (image) {
       // Images are separate cards in Meldrift. Preserve their Markdown literally.
-      const close = closingBracket(input, i + 1);
+      const close = closingBracket(i + 1);
       if (close !== -1) {
         const destination = input[close + 1] === '(' ? readDestination(input, close + 2) : null;
-        const referenceEnd = input[close + 1] === '[' ? closingBracket(input, close + 1) : -1;
+        const referenceEnd = input[close + 1] === '[' ? closingBracket(close + 1) : -1;
         const end = destination?.end ?? (referenceEnd !== -1 ? referenceEnd : close);
         output += escapeHtml(input.slice(i, end + 1)); i = end + 1; continue;
       }
     }
     if (ch === "[" && allowLinks) {
       const open = i + (image ? 1 : 0);
-      const close = closingBracket(input, open);
+      const close = closingBracket(open);
       if (close !== -1 && input[open + 1] === '^' && options.footnotes) {
         const label = normalizeReference(input.slice(open + 2, close));
         if (options.footnotes.has(label)) {
@@ -252,7 +260,7 @@ function render(input: string, depth: number, allowLinks: boolean, options: Inli
         }
       }
       if (close !== -1 && input[close + 1] === '[' && options.references) {
-        const referenceEnd = closingBracket(input, close + 1);
+        const referenceEnd = closingBracket(close + 1);
         if (referenceEnd !== -1) {
           const label = input.slice(open + 1, close);
           const reference = normalizeReference(input.slice(close + 2, referenceEnd) || label);
