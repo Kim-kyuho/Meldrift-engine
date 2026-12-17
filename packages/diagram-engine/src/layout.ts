@@ -18,20 +18,7 @@ const VIEW_KEY = '@view';
 
 export const LAYOUT_COMMENT = '%% meldrift-layout:';
 
-function readLayoutLine(line: string): string | null {
-  let start = 0;
-  while (line[start] === ' ' || line[start] === '\t') start++;
-  if (!line.startsWith('%%', start)) return null;
-  start += 2;
-  while (line[start] === ' ' || line[start] === '\t') start++;
-  const prefix = 'meldrift-layout:';
-  if (!line.startsWith(prefix, start)) return null;
-  start += prefix.length;
-  while (line[start] === ' ' || line[start] === '\t') start++;
-  let end = line.length;
-  while (line[end - 1] === ' ' || line[end - 1] === '\t') end--;
-  return line.slice(start, end);
-}
+const layoutLine = /^[ \t]*%%[ \t]*meldrift-layout:(.*)$/;
 
 function parseLayout(json: string): { offsets: NodeOffsets; view?: LayoutView } {
   try {
@@ -59,9 +46,9 @@ export function readLayout(source: string): { body: string; offsets: NodeOffsets
   let offsets: NodeOffsets = {};
   let view: LayoutView | undefined;
   const kept = lines.filter(line => {
-    const content = readLayoutLine(line.replace(/\r$/, ''));
-    if (content === null) return true;
-    const layout = parseLayout(content);
+    const match = layoutLine.exec(line.replace(/\r$/, ''));
+    if (!match) return true;
+    const layout = parseLayout(match[1].trim());
     offsets = { ...offsets, ...layout.offsets };
     view = layout.view ?? view;
     return false;

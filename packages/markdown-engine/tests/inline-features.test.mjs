@@ -29,7 +29,7 @@ test('untrusted HTML, attributes and unsafe styles cannot become executable', ()
   const html = renderInline(input);
   const dom = new JSDOM(`<p>${html}</p>`).window.document;
   assert.equal(dom.querySelector('script, svg, [onclick], [onload], span'), null);
-  assert.match(dom.querySelector('p').textContent, /<script>/);
+  assert.ok(dom.querySelector('p').textContent.includes('<script>'));
 });
 
 test('supports safe autolinks and reference links with optional titles', () => {

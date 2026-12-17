@@ -79,8 +79,21 @@ test('five callout types produce text-safe structured blocks', () => {
     const html = compileMarkdown(`> [!${type}]\n> 내용 <script>alert(1)</script>`);
     assert.match(html, new RegExp(`<aside class="callout callout-${type.toLowerCase()}">`));
     assert.match(html, /&lt;script&gt;/);
-    assert.doesNotMatch(html, /<script>/);
+    assert.doesNotMatch(html, /<script\b/i);
   }
+});
+
+test('quotes and lists nested too deeply stay text instead of overflowing the stack', () => {
+  const quotes = compileMarkdown(`${'>'.repeat(10000)} x`);
+  assert.equal(quotes.match(/<blockquote>/g).length, 33);
+  const lists = compileMarkdown(Array.from({ length: 3000 }, (_, index) => `${' '.repeat(index * 2)}- x`).join('\n'));
+  assert.equal(lists.match(/<ul>/g).length, 33);
+});
+
+test('many opening brackets render without searching for each closing one', () => {
+  const started = performance.now();
+  compileMarkdown('!['.repeat(40000));
+  assert.ok(performance.now() - started < 1000);
 });
 
 test('nested quotations and empty task items are preserved', () => {

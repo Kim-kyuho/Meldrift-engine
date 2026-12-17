@@ -461,7 +461,7 @@ function subgraphDepth(source: string) {
 
 function flowchartTargetWord(line: string): string | null {
   let after = -1;
-  for (const link of line.matchAll(/-->|---[ox]?|-\.->|-\.-[ox]?|==>|===[ox]?|--o|--x/g)) {
+  for (const link of line.matchAll(/--[>ox]|---[ox]?|-\.->|-\.-[ox]?|==>|===[ox]?/g)) {
     after = link.index + link[0].length;
   }
   if (after < 0) return null;

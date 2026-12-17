@@ -27,6 +27,11 @@ test('copied cells become text that parses back to the same cells', () => {
   assert.equal(toTSV([['x']]), 'x');
 });
 
+test('copied values that spreadsheets would run as formulas are marked as text', () => {
+  assert.equal(toTSV([['=1+1', '+82', '-5', '@sum', 'a=b']]), "'=1+1\t'+82\t'-5\t'@sum\ta=b");
+  assert.equal(toTSV([['=a\tb']]), "\"'=a\tb\"");
+});
+
 test('copied cells also go to the clipboard as an escaped HTML table', () => {
   assert.equal(toHTMLTable([['<b>', 'a\nb']]),
     '<table><tbody><tr><td>&#60;b&#62;</td><td>a<br style="mso-data-placement:same-cell">b</td></tr></tbody></table>');
@@ -43,4 +48,8 @@ test('HTML tables from Google Sheets and Excel give their cell values', () => {
     '  <td colspan=2 class=xl66>merged&nbsp;cell</td>\n</tr>\n<tr>\n  <td>a</td>\n  <td></td>\n  <td>c</td>\n</tr>\n</table></body></html>';
   assert.deepEqual(parseHTMLTable(excel, new DOMParser()), [['1,234', 'merged cell', ''], ['a', '', 'c']]);
   assert.equal(parseHTMLTable('<p>no table</p>', new DOMParser()), null);
+});
+
+test('a row span past the last row ends there', () => {
+  assert.deepEqual(parseHTMLTable('<table><tr><td rowspan="65534">a</td><td>b</td></tr></table>', new DOMParser()), [['a', 'b']]);
 });

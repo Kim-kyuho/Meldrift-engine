@@ -60,6 +60,7 @@ const SHAPES: Array<[string, string[]]> = [
 
 const SKIPPED = /^\s*(?:%%|subgraph\b|end\b|direction\b|classDef\b|class\b|style\b|linkStyle\b|click\b|accTitle\b|accDescr\b|title\b|---\s*$)/;
 const DECLARATION = /^\s*(?:flowchart|graph|swimlane-beta)\b/;
+const TEXT_LINK = /^([<ox]?)(--|==|-\.)\s+([^\s|](?:[^|\n]*?[^\s|])?)\s+(-{2,}[>ox]?|={2,}[>ox]?|\.-+[>ox]?)/;
 const LINK = /^([<ox]?(?:-{2,}[>ox]?|={2,}[>ox]?|-\.+-[>ox]?|~~~))(?:\s*\|([^|\n]*)\|)?/;
 
 const isIdChar = (character: string) => /[\wÀ-￿]/.test(character);
@@ -305,15 +306,10 @@ export function deleteFlowchartNode(source: string, id: string): string {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   next = next.split('\n').flatMap(line => {
     if (new RegExp(`^\\s*(?:style|click)\\s+${escaped}(?:\\s|$)`).test(line)) return [];
-    const trimmed = line.trimStart();
-    if (/^class\s/i.test(trimmed)) {
-      const prefixLength = line.length - trimmed.length;
-      const rest = trimmed.slice(trimmed.search(/\s/) + 1).trimStart();
-      const separator = rest.search(/\s/);
-      const idsText = separator === -1 ? rest : rest.slice(0, separator);
-      const suffix = separator === -1 ? '' : rest.slice(separator);
-      const ids = idsText.split(',').filter(item => item !== id);
-      return ids.length ? [`${line.slice(0, prefixLength + 5)} ${ids.join(',')}${suffix}`] : [];
+    const classLine = /^(\s*class\s+)([^\s]+)(\s.*)$/.exec(line);
+    if (classLine) {
+      const ids = classLine[2].split(',').filter(item => item !== id);
+      return ids.length ? [`${classLine[1]}${ids.join(',')}${classLine[3]}`] : [];
     }
     return [line];
   }).join('\n');
