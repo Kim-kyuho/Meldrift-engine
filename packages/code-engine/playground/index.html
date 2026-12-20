@@ -15,6 +15,9 @@
     .controls { display: flex; gap: 8px; margin-left: auto; }
     .controls button { padding: 6px 10px; border: 1px solid #d4d4d4; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
     .controls button:hover { background: #f5f5f5; }
+    .controls button[aria-pressed="true"] { border-color: #7dd3fc; background: #e0f2fe; color: #0369a1; }
+    .controls button:disabled { cursor: not-allowed; opacity: .5; }
+    .controls .divider { width: 1px; margin: 4px 0; background: #d4d4d4; }
     main { display: flex; flex: 1; min-height: 0; gap: 12px; margin: 0 16px 8px; }
     aside { display: flex; flex-direction: column; width: 240px; min-width: 0; overflow: hidden; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
     aside input { margin: 8px; padding: 6px 8px; border: 1px solid #e5e5e5; border-radius: 6px; font: inherit; font-size: 13px; }
@@ -34,6 +37,9 @@
     <h1>Meldrift Code Engine</h1>
     <p>카드 클릭: 소스 위치 · 더블클릭/Enter: 편집기로 이동 · import 카드의 ↗: 그 파일 열기 · 빈 곳 끌기: 이동 · Ctrl/⌘ + 휠: 확대</p>
     <div class="controls">
+      <button type="button" id="toggle-canvas" aria-pressed="true">캔버스</button>
+      <button type="button" id="toggle-source" aria-pressed="true">편집기</button>
+      <span class="divider" aria-hidden="true"></span>
       <button type="button" id="open-folder">폴더 열기</button>
       <button type="button" id="open-files">파일 열기</button>
       <button type="button" id="sample">예제 프로젝트</button>

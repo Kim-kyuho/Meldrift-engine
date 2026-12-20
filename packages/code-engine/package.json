@@ -1,6 +1,6 @@
 {
   "name": "@meldrift/code-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Code canvas for Meldrift: functions, state and entities of a TypeScript, JavaScript, Java, C# or Python file become cards, without a UI framework",
   "license": "MIT",
   "author": "Kyuho Kim",

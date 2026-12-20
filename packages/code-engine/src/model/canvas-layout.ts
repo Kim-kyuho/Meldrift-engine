@@ -77,8 +77,6 @@ const badgeExtraWidth = 16;
 const exportBadgeWidth = 52;
 const importerBadge = "imported by";
 const maxLabelWidth = 160;
-const labelPartPattern = /[^,]*,\s*|[^,]+$/g;
-const closingBracketPattern = /\s*[)\]}]$/;
 const ellipsis = "…";
 const fullWidthCharPattern = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{10000}-\u{10ffff}]/u;
 const extraWideCharPattern = /[mwMW@%…]/;
@@ -170,7 +168,38 @@ function monospaceWidthOf(text: string, fontSize: number): number {
 }
 
 export function labelPartsOf(label: string): string[] {
-    return label.match(labelPartPattern) ?? [];
+    const parts: string[] = [];
+    let start = 0;
+
+    while (start < label.length) {
+        const comma = label.indexOf(",", start);
+        if (comma === -1) {
+            parts.push(label.slice(start));
+            break;
+        }
+
+        let end = comma + 1;
+        while (end < label.length && label[end].trim() === "") {
+            end += 1;
+        }
+        parts.push(label.slice(start, end));
+        start = end;
+    }
+
+    return parts;
+}
+
+function closingBracketOf(label: string): string {
+    let start = label.length - 1;
+    const bracket = label[start];
+    if (bracket !== ")" && bracket !== "]" && bracket !== "}") {
+        return "";
+    }
+
+    while (start > 0 && label[start - 1].trim() === "") {
+        start -= 1;
+    }
+    return label.slice(start);
 }
 
 export function shortenLabel(label: string): string {
@@ -179,7 +208,7 @@ export function shortenLabel(label: string): string {
         return label;
     }
 
-    const closing = label.match(closingBracketPattern)?.[0] ?? "";
+    const closing = closingBracketOf(label);
     let shortened = parts[0];
 
     for (const part of parts.slice(1)) {

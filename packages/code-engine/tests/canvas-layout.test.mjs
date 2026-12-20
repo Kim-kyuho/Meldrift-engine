@@ -7,6 +7,7 @@ import {
     cardWidthOf,
     carryOverPositions,
     frameRectsOf,
+    labelPartsOf,
     layoutCardsOf,
     placeMissingCards,
     regionRectsOf,
@@ -74,6 +75,18 @@ describe("cardWidthOf", () => {
     });
 });
 
+describe("labelPartsOf", () => {
+    it("쉼표와 바로 뒤 공백을 앞 조각에 보존한다", () => {
+        expect(labelPartsOf("items,\tcount,\u00a0limit,\n")).toEqual(["items,\t", "count,\u00a0", "limit,\n"]);
+    });
+
+    it("연속 쉼표와 단일 라벨을 빈 조각 없이 유지한다", () => {
+        expect(labelPartsOf("first,, last")).toEqual(["first,", ", ", "last"]);
+        expect(labelPartsOf("  BoardView  ")).toEqual(["  BoardView  "]);
+        expect(labelPartsOf("")).toEqual([]);
+    });
+});
+
 describe("shortenLabel", () => {
     const names = ["boardList", "createBoardOpen", "setCreateBoardOpen", "editBoardOpen", "setEditBoardOpen", "boardListMessage"];
 
@@ -96,6 +109,14 @@ describe("shortenLabel", () => {
 
         const longName = "handleToggleSelectionModeAndKeepEveryNameVisibleOnTheCanvas";
         expect(shortenLabel(longName)).toBe(longName);
+    });
+
+    it("라벨 끝의 닫는 괄호와 앞 공백만 보존한다", () => {
+        const label = names.join(", ");
+        for (const bracket of [")", "]", "}"]) {
+            expect(shortenLabel(`${label}\t${bracket}`).endsWith(`, …\t${bracket}`)).toBe(true);
+            expect(shortenLabel(`${label}${bracket} `).endsWith(", …")).toBe(true);
+        }
     });
 });
 

@@ -28,6 +28,9 @@
 .meldrift-code-split[data-direction="vertical"] { flex-direction: column; }
 .meldrift-code-pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; }
 .meldrift-code-split > .meldrift-code-pane:first-child { flex-grow: 0; flex-shrink: 0; }
+.meldrift-code-split[data-hidden-pane="second"] > .meldrift-code-pane:first-child { flex-grow: 1; flex-shrink: 1; }
+.meldrift-code-pane[hidden],
+.meldrift-code-divider[hidden] { display: none; }
 .meldrift-code-divider { flex: 0 0 6px; background: var(--meldrift-code-border); cursor: col-resize; touch-action: none; transition: background-color 0.15s; }
 .meldrift-code-split[data-direction="vertical"] > .meldrift-code-divider { cursor: row-resize; }
 .meldrift-code-divider:hover,

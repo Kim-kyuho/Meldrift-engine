@@ -1,5 +1,7 @@
 export type SplitDirection = "horizontal" | "vertical";
 
+export type SplitPane = "first" | "second";
+
 export interface SplitViewOptions {
     /** `horizontal` puts the panes side by side, `vertical` one above the other. */
     direction?: SplitDirection;
@@ -18,6 +20,9 @@ export interface SplitView {
     setDirection(direction: SplitDirection): void;
     getRatio(): number;
     setRatio(ratio: number): void;
+    getHiddenPane(): SplitPane | null;
+    /** Hide one pane, or show both with `null`. The other pane fills the view, so one is always visible. */
+    setHiddenPane(pane: SplitPane | null): void;
     destroy(): void;
 }
 
@@ -29,6 +34,7 @@ export function createSplitView(container: HTMLElement, options: SplitViewOption
     const minSize = options.minSize ?? 160;
     let direction: SplitDirection = options.direction ?? "horizontal";
     let ratio = options.ratio ?? 0.4;
+    let hiddenPane: SplitPane | null = null;
 
     const root = doc.createElement("div");
     root.className = "meldrift-code-split";
@@ -53,6 +59,14 @@ export function createSplitView(container: HTMLElement, options: SplitViewOption
         divider.setAttribute("aria-orientation", direction === "horizontal" ? "vertical" : "horizontal");
         divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
         first.style.flexBasis = `${ratio * 100}%`;
+        first.hidden = hiddenPane === "first";
+        second.hidden = hiddenPane === "second";
+        divider.hidden = hiddenPane !== null;
+        if (hiddenPane) {
+            root.dataset.hiddenPane = hiddenPane;
+        } else {
+            delete root.dataset.hiddenPane;
+        }
     }
 
     function setRatio(next: number) {
@@ -123,6 +137,11 @@ export function createSplitView(container: HTMLElement, options: SplitViewOption
         },
         getRatio: () => ratio,
         setRatio,
+        getHiddenPane: () => hiddenPane,
+        setHiddenPane(pane) {
+            hiddenPane = pane;
+            apply();
+        },
         destroy() {
             endDrag?.();
             divider.removeEventListener("pointerdown", handlePointerDown);

@@ -6,6 +6,7 @@
 - 한 파일의 import / 내부 / export 영역, 함수 안 객체를 담는 프레임, 호출·읽기·쓰기·타입·트리거 관계선
 - import 카드에서 그 파일로 이동, 그 파일을 import하는 파일 카드(importer)에서 되돌아가기. `tsconfig`의 `paths`·`baseUrl`, Python 패키지 경로를 따름
 - 소스 편집기와 캔버스가 서로 따라감: 카드를 고르면 소스 범위가 표시되고, 커서를 옮기면 그 위치의 카드가 선택됨
+- 캔버스는 왼쪽, 소스 편집기는 오른쪽. 둘 중 한쪽을 숨길 수 있고, 한쪽은 항상 남음
 - 편집하면 바로 다시 분석하고, 바뀐 카드에 표시. 이름을 바꾼 함수는 자리를 유지
 - 카드·프레임·영역 드래그(프레임과 영역은 안의 카드를 함께 옮김), 휠 스크롤, Ctrl/⌘ + 휠과 핀치 확대, 다시 배치
 
@@ -31,7 +32,7 @@ configureTreeSitter((file) => `/grammars/${file}`);   // web-tree-sitter.wasm, t
 
 ## 사용법
 
-### 한 번에 (소스 + 캔버스 분할 화면)
+### 한 번에 (캔버스 + 소스 분할 화면)
 
 ```ts
 import { CodeProject, createCodeWorkspace } from '@meldrift/code-engine';
@@ -43,7 +44,7 @@ const project = new CodeProject([
 
 const workspace = createCodeWorkspace(document.querySelector('#code')!, {
   project,
-  direction: 'horizontal',                       // 'vertical'이면 소스가 위
+  direction: 'horizontal',                       // 'vertical'이면 캔버스가 위
   layoutOf: (path) => load(path),
   onLayoutChange: (path, layout) => save(path, layout),
 });
@@ -62,14 +63,17 @@ project.onDidChange((changes) => {             // 편집기 입력도 project.wr
 | 옵션 | 설명 |
 | --- | --- |
 | `project` | 열 파일과 import를 찾을 파일 전체 |
-| `direction`, `ratio` | 분할 방향과 소스 쪽 비율(기본 0.4) |
+| `direction`, `ratio` | 분할 방향과 캔버스 쪽 비율(기본 0.6) |
+| `hiddenPane` | 처음에 숨길 쪽: `'canvas'`, `'source'`, `null`(기본) |
 | `layoutOf`, `onLayoutChange` | 파일별 카드 위치와 확대·스크롤 저장 |
 | `onOpenFile` | import·importer 카드가 다른 파일을 열 때. 없으면 같은 작업 공간에서 엶 |
 | `pickPath` | import가 여러 파일로 풀릴 때 고르기. 없으면 첫 파일 |
 | `confirmRearrange` | 다시 배치 전 확인. 없으면 `window.confirm` |
 | `onMessage` | 찾을 수 없는 import 같은 짧은 알림 |
 
-메서드: `open(path, focus?)`, `getPath`, `getDocument`, `destroy`, 그리고 부품 `split`, `editor`, `canvas`.
+메서드: `open(path, focus?)`, `getPath`, `getDocument`, `getHiddenPane`, `setHiddenPane(pane)`, `destroy`, 그리고 부품 `split`, `editor`, `canvas`.
+
+`setHiddenPane('source')`는 편집기를 숨기고 캔버스가 전체를 채웁니다. 숨길 쪽은 하나만 받으므로 두 쪽이 함께 숨지 않습니다. 숨김 버튼은 호스트 화면에 둡니다(플레이그라운드 참고).
 
 ### 따로 (원하는 위치에 배치)
 
@@ -91,7 +95,7 @@ document.onDidChange((snapshot) => canvas.update(snapshot));
 | `CodeDocument` | `CodeDocument.open(project, path)` | `snapshot`(`model`, `importers`, `indexing`, `dirtyKeys`), `markSaved`, `linkTarget`, `resolveFocusKey`, `onDidChange`, `languageSupported`, `dispose` |
 | `createCodeCanvas` | `onSelect`, `onOpen`, `onLayoutChange`, `confirmRearrange` | `load`, `update`, `focus`(`onSelect` 없이 선택), `getSelectedKey`, `getLayout`, `rearrange`, `destroy` |
 | `createSourceEditor` | `value`, `fileName`(색 구분), `onChange`, `onCursorChange` | `getValue`, `setValue`, `setHighlight`, `reveal`, `cursorOffset`, `focus`, `destroy`, `view`(CodeMirror) |
-| `createSplitView` | `direction`, `ratio`, `minSize`, `onResize` | `first`, `second`, `setDirection`, `setRatio`, `destroy` |
+| `createSplitView` | `direction`, `ratio`, `minSize`, `onResize` | `first`, `second`, `setDirection`, `setRatio`, `getHiddenPane`, `setHiddenPane`(`'first'`, `'second'`, `null`), `destroy` |
 
 ## 경로
 

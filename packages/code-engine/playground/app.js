@@ -197,14 +197,34 @@ const filter = document.querySelector('#filter');
 const status = document.querySelector('#status');
 const folderInput = document.querySelector('#folder-input');
 const fileInput = document.querySelector('#file-input');
+const paneButtons = {
+  canvas: document.querySelector('#toggle-canvas'),
+  source: document.querySelector('#toggle-source'),
+};
 
 let project = null;
 let projectName = '';
 let workspace = null;
 let codePaths = [];
+let hiddenPane = null;
 
 function setStatus(text) {
   status.textContent = text;
+}
+
+// 한쪽은 항상 보이도록, 남은 한쪽의 버튼은 끌 수 없다.
+function renderPaneButtons() {
+  for (const [pane, button] of Object.entries(paneButtons)) {
+    const visible = hiddenPane !== pane;
+    button.setAttribute('aria-pressed', String(visible));
+    button.disabled = visible && hiddenPane !== null;
+  }
+}
+
+function togglePane(pane) {
+  hiddenPane = hiddenPane === pane ? null : pane;
+  workspace?.setHiddenPane(hiddenPane);
+  renderPaneButtons();
 }
 
 function isWanted(path) {
@@ -293,6 +313,7 @@ function loadProject(name, files) {
   codePaths = files.map(file => file.path).filter(path => findFileLanguage(path)).sort();
   workspace = createCodeWorkspace(workspaceElement, {
     project,
+    hiddenPane,
     layoutOf: readLayout,
     onLayoutChange: saveLayout,
     onOpenFile: (path, focus) => {
@@ -398,8 +419,12 @@ fileList.addEventListener('click', event => {
   }
 });
 filter.addEventListener('input', renderFileList);
+for (const [pane, button] of Object.entries(paneButtons)) {
+  button.addEventListener('click', () => togglePane(pane));
+}
 
 renderFileList();
+renderPaneButtons();
 
 // For browser checks.
 Object.assign(window, { engine, playground: { loadProject, openFile, getWorkspace: () => workspace, getProject: () => project, sampleFiles } });

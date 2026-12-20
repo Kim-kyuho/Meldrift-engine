@@ -8,11 +8,16 @@ import type { CodeProject } from "./project/code-project.js";
 import { createSourceEditor, type SourceEditor } from "./source/source-editor.js";
 import { createSplitView, type SplitDirection, type SplitView } from "./split.js";
 
+export type CodeWorkspacePane = "canvas" | "source";
+
 export interface CodeWorkspaceOptions {
     project: CodeProject;
-    /** `horizontal`: source on the left and canvas on the right; `vertical`: source above. */
+    /** `horizontal`: canvas on the left and source on the right; `vertical`: canvas above. */
     direction?: SplitDirection;
+    /** The canvas's share of the space, from 0 to 1. Defaults to 0.6. */
     ratio?: number;
+    /** A pane to hide at first. One pane always stays visible. */
+    hiddenPane?: CodeWorkspacePane | null;
     /** The saved layout of a file, from `onLayoutChange`. */
     layoutOf?: (path: string) => CanvasLayout | null;
     onLayoutChange?: (path: string, layout: CanvasLayout) => void;
@@ -33,22 +38,27 @@ export interface CodeWorkspace {
     open(path: string, focus?: FocusRequest | null): Promise<void>;
     getPath(): string | null;
     getDocument(): CodeDocument | null;
+    getHiddenPane(): CodeWorkspacePane | null;
+    /** Hide the canvas or the source editor, or show both with `null`. */
+    setHiddenPane(pane: CodeWorkspacePane | null): void;
     destroy(): void;
 }
 
 const changeDelay = 150;
+const defaultCanvasRatio = 0.6;
+const splitPaneOf = { canvas: "first", source: "second" } as const;
 
 /** A source editor and a code canvas side by side, wired like the VS Code extension: each follows the other. */
 export function createCodeWorkspace(container: HTMLElement, options: CodeWorkspaceOptions): CodeWorkspace {
     const doc = container.ownerDocument;
     const project = options.project;
-    const split = createSplitView(container, { direction: options.direction, ratio: options.ratio });
+    const split = createSplitView(container, { direction: options.direction, ratio: options.ratio ?? defaultCanvasRatio });
 
     const canvasPane = doc.createElement("div");
     canvasPane.className = "meldrift-code-canvas-pane";
     const notice = doc.createElement("div");
     notice.className = "meldrift-code-notice";
-    split.second.append(canvasPane, notice);
+    split.first.append(canvasPane, notice);
 
     let document: CodeDocument | null = null;
     let stopDocument: (() => void) | null = null;
@@ -56,7 +66,7 @@ export function createCodeWorkspace(container: HTMLElement, options: CodeWorkspa
     let editTimer: ReturnType<typeof setTimeout> | null = null;
     let openSequence = 0;
 
-    const editor = createSourceEditor(split.first, {
+    const editor = createSourceEditor(split.second, {
         onChange: () => scheduleEdit(),
         onCursorChange: (offset) => handleCursorMove(offset),
     });
@@ -259,7 +269,12 @@ export function createCodeWorkspace(container: HTMLElement, options: CodeWorkspa
         }
     }
 
+    function setHiddenPane(pane: CodeWorkspacePane | null) {
+        split.setHiddenPane(pane ? splitPaneOf[pane] : null);
+    }
+
     showNotice("Open a code file.");
+    setHiddenPane(options.hiddenPane ?? null);
 
     return {
         split,
@@ -268,6 +283,14 @@ export function createCodeWorkspace(container: HTMLElement, options: CodeWorkspa
         open,
         getPath: () => document?.path ?? null,
         getDocument: () => document,
+        getHiddenPane() {
+            const pane = split.getHiddenPane();
+            if (!pane) {
+                return null;
+            }
+            return pane === splitPaneOf.canvas ? "canvas" : "source";
+        },
+        setHiddenPane,
         destroy() {
             flushEdit();
             openSequence += 1;

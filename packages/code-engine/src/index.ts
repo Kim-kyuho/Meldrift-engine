@@ -1,11 +1,11 @@
 export { createCodeWorkspace } from "./code-workspace.js";
-export type { CodeWorkspace, CodeWorkspaceOptions } from "./code-workspace.js";
+export type { CodeWorkspace, CodeWorkspaceOptions, CodeWorkspacePane } from "./code-workspace.js";
 export { createCodeCanvas } from "./canvas/code-canvas.js";
 export type { CanvasDocument, CodeCanvas, CodeCanvasOptions } from "./canvas/code-canvas.js";
 export { createSourceEditor } from "./source/source-editor.js";
 export type { SourceEditor, SourceEditorOptions } from "./source/source-editor.js";
 export { createSplitView } from "./split.js";
-export type { SplitDirection, SplitView, SplitViewOptions } from "./split.js";
+export type { SplitDirection, SplitPane, SplitView, SplitViewOptions } from "./split.js";
 export { CodeProject } from "./project/code-project.js";
 export type { ProjectChange, ProjectChangeKind, ProjectFile } from "./project/code-project.js";
 export { CodeDocument } from "./project/code-document.js";
