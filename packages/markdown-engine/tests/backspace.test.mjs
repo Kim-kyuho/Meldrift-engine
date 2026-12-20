@@ -148,29 +148,82 @@ test('undo restores formatting removed by Backspace', () => {
   assert.equal(element.textContent, '앞뒤');
 });
 
-test('exiting an empty list item preserves the surrounding items', () => {
-  const { window, element } = setup('<ul><li>첫째</li><li><br></li><li>셋째</li></ul>');
-  const items = element.querySelectorAll('li');
-  select(window, items[1], 0);
+test('backspace in an empty list item moves the caret to a new line of the item before it', () => {
+  const { window, element, editor } = setup('<ul><li>첫째</li><li><br></li><li>셋째</li></ul>');
+  select(window, element.querySelectorAll('li')[1], 0);
   const event = backspace(window, element);
   assert.ok(event.defaultPrevented);
-  const inserted = insertText(window, '일반');
-  assert.equal(element.textContent, '첫째일반셋째');
-  assert.equal(inserted.parentElement.closest('li'), null);
   assert.equal(element.querySelectorAll('li').length, 2);
+  const inserted = insertText(window, '둘째');
+  assert.equal(inserted.parentElement.closest('li'), element.querySelector('li'));
+  assert.equal(editor.getMarkdown(), '- 첫째\\\n  둘째\n- 셋째\n');
 });
 
-for (const [attributes, expectedStart] of [['start="7"', '9'], ['reversed start="5"', '3']]) {
-  test(`splitting an ordered list preserves numbering (${attributes})`, () => {
-    const { window, element } = setup(`<ol ${attributes}><li>첫째</li><li><br></li><li>셋째</li></ol>`);
-    select(window, element.querySelectorAll('li')[1], 0);
+test('backspace at the start of a list item moves its text to the item before it', () => {
+  const { window, element, editor } = setup('<ol><li>첫째</li><li>둘째</li><li>셋째</li></ol>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 0);
+  assert.ok(backspace(window, element).defaultPrevented);
+  insertText(window, 'X');
+  assert.equal(editor.getHTML(), '<ol><li>첫째<br>X둘째</li><li>셋째</li></ol>');
+});
+
+test('a second backspace joins the moved line to the text before it', () => {
+  const { window, element, editor } = setup('<ol><li>첫째</li><li>둘째</li></ol>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 0);
+  backspace(window, element);
+  assert.ok(backspace(window, element).defaultPrevented);
+  insertText(window, 'X');
+  assert.equal(editor.getHTML(), '<ol><li>첫째X둘째</li></ol>');
+});
+
+test('backspace removes an empty list item before the caret', () => {
+  const { window, element, editor } = setup('<ul><li><br></li><li>둘째</li></ul>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 0);
+  assert.ok(backspace(window, element).defaultPrevented);
+  assert.equal(editor.getHTML(), '<ul><li>둘째</li></ul>');
+});
+
+test('backspace in the first item of a nested list moves its text to the parent item', () => {
+  const { window, element, editor } = setup('<ul><li>부모<ul><li>자식</li><li>둘째</li></ul></li></ul>');
+  select(window, element.querySelector('li li').firstChild, 0);
+  assert.ok(backspace(window, element).defaultPrevented);
+  assert.equal(editor.getHTML(), '<ul><li>부모<br>자식<ul><li>둘째</li></ul></li></ul>');
+});
+
+test('backspace in the first item of a list turns it into a paragraph', () => {
+  const { window, element, editor } = setup('<ol><li>첫째<ul><li>안쪽</li></ul></li><li>둘째</li></ol>');
+  select(window, element.querySelector('li').firstChild, 0);
+  assert.ok(backspace(window, element).defaultPrevented);
+  assert.equal(editor.getHTML(), '<p>첫째</p><ul><li>안쪽</li></ul><ol start="2"><li>둘째</li></ol>');
+});
+
+test('backspace inside a list item is left to the browser', () => {
+  const { window, element } = setup('<ul><li>첫째</li><li>둘째</li></ul>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 1);
+  assert.equal(backspace(window, element).defaultPrevented, false);
+});
+
+test('a beforeinput-only deletion at the start of a list item also joins the item before it', () => {
+  const { window, element, editor } = setup('<ul><li>첫째</li><li>둘째</li></ul>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 0);
+  const event = new window.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true });
+  element.dispatchEvent(event);
+  assert.ok(event.defaultPrevented);
+  assert.equal(editor.getHTML(), '<ul><li>첫째<br>둘째</li></ul>');
+});
+
+for (const [attributes, expectedStart] of [['start="7"', '8'], ['reversed start="5"', '4']]) {
+  test(`leaving the first item of an ordered list preserves numbering (${attributes})`, () => {
+    const { window, element } = setup(`<ol ${attributes}><li><br></li><li>둘째</li><li>셋째</li></ol>`);
+    select(window, element.querySelector('li'), 0);
     const event = backspace(window, element);
     assert.ok(event.defaultPrevented);
     const lists = element.querySelectorAll('ol');
-    assert.equal(lists.length, 2);
-    assert.equal(lists[1].getAttribute('start'), expectedStart);
-    assert.equal(lists[1].hasAttribute('reversed'), attributes.startsWith('reversed'));
-    assert.equal(lists[1].textContent, '셋째');
+    assert.equal(lists.length, 1);
+    assert.equal(lists[0].getAttribute('start'), expectedStart);
+    assert.equal(lists[0].hasAttribute('reversed'), attributes.startsWith('reversed'));
+    assert.equal(lists[0].textContent, '둘째셋째');
+    assert.equal(element.firstElementChild.tagName, 'P');
   });
 }
 

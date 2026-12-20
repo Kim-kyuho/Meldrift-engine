@@ -1268,14 +1268,36 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
   }
 
   function ensureSoftLinePlaceholder(caret: Node, block: HTMLElement): void {
-    for (let node = caret.nextSibling; node; node = node.nextSibling) {
+    let node = caret.nextSibling;
+    // A nested list starts below the line, so it does not hold the line open.
+    for (; node && !/^(UL|OL)$/.test(node.nodeName); node = node.nextSibling) {
       if (node.nodeType === 3 && node.nodeValue) return;
       if (node.nodeType === 1) {
         const child = node as HTMLElement;
         if (child.textContent || child.matches('br, input, img, hr') || child.querySelector('br, input, img, hr')) return;
       }
     }
-    block.append(doc.createElement('br'));
+    block.insertBefore(doc.createElement('br'), node);
+  }
+
+  /** The list nested in a list item; the item's text lines come before it. */
+  function nestedList(item: HTMLElement): HTMLElement | null {
+    return Array.from(item.children).find(child => /^(UL|OL)$/.test(child.tagName)) as HTMLElement || null;
+  }
+
+  /** Start a Shift+Enter line with the given content before `end` and put the caret at its start. */
+  function insertSoftLine(block: HTMLElement, end: Node | null, content: Node[]): void {
+    const lineBreak = doc.createElement('br');
+    lineBreak.dataset.meldriftSoftLine = '';
+    const caret = createSoftLineCaret();
+    if (block.dataset.meldriftSoftBreak !== 'block') {
+      block.dataset.meldriftSoftBreak = 'line';
+    }
+    const line = doc.createDocumentFragment();
+    line.append(lineBreak, createSoftLineGap(), caret, ...content);
+    block.insertBefore(line, end);
+    ensureSoftLinePlaceholder(caret, block);
+    placeCaret(caret.firstChild!, 0);
   }
 
   function enclosingQuoteOrCode(node: Node): HTMLElement | null {
@@ -1471,61 +1493,36 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       return true;
     }
     const topElement = top as HTMLElement;
-    let listNumbers: number[] | undefined;
-    let listIndex = -1;
-    if (topElement.tagName === 'OL') {
-      const items = Array.from(topElement.children).filter(child => child.tagName === 'LI');
-      let item: Node | null = range.startContainer;
-      while (item && item.parentNode !== topElement && item !== topElement) item = item.parentNode;
-      listIndex = items.indexOf(item as Element);
-      const reversed = topElement.hasAttribute('reversed');
-      const step = reversed ? -1 : 1;
-      let number = topElement.hasAttribute('start') ? (topElement as HTMLOListElement).start : reversed ? items.length : 1;
-      listNumbers = items.map(child => {
-        if (child.hasAttribute('value')) number = (child as HTMLLIElement).value;
-        const current = number;
-        number += step;
-        return current;
-      });
-      // Reversed lists have an implicit start based on their original length.
-      if (reversed && !topElement.hasAttribute('start')) (topElement as HTMLOListElement).start = listNumbers[0] || 1;
+    const block = editableBlock(range);
+    // Like Typora, a list item goes on at its text column without starting another item.
+    const lineBlock = /^(P|DIV)$/.test(topElement.tagName) && !topElement.hasAttribute('style') ? topElement
+      : block && (block.tagName === 'LI' || (/^(P|DIV)$/.test(block.tagName) && block.parentElement?.tagName === 'LI')) ? block : null;
+    if (lineBlock) {
+      // Keep a soft break in the block. Splitting the content at the block
+      // boundary places the caret outside any inline formatting.
+      const end = lineBlock.tagName === 'LI' ? nestedList(lineBlock) : null;
+      const tailRange = range.cloneRange();
+      if (end) {
+        tailRange.setEndBefore(end);
+      } else {
+        tailRange.setEnd(lineBlock, lineBlock.childNodes.length);
+      }
+      insertSoftLine(lineBlock, end, [tailRange.extractContents()]);
+      notify();
+      return true;
     }
+    // Other blocks, such as a heading, cannot contain an unformatted
+    // paragraph. Split the outermost block around a new paragraph instead.
     const tailRange = range.cloneRange();
     tailRange.setEnd(topElement, topElement.childNodes.length);
-    const tail = tailRange.extractContents();
-
-    if (/^(P|DIV)$/.test(topElement.tagName) && !topElement.hasAttribute('style')) {
-      // Keep a soft break in a normal paragraph. Splitting the content at the
-      // paragraph boundary places the caret outside any inline formatting.
-      const lineBreak = doc.createElement('br');
-      lineBreak.dataset.meldriftSoftLine = '';
-      const caret = createSoftLineCaret();
-      if (topElement.dataset.meldriftSoftBreak !== 'block') {
-        topElement.dataset.meldriftSoftBreak = 'line';
-      }
-      topElement.append(lineBreak, createSoftLineGap(), caret, tail);
-      ensureSoftLinePlaceholder(caret, topElement);
-      placeCaret(caret.firstChild!, 0);
-    } else {
-      // A heading, list, quote, or code block cannot contain an unformatted
-      // paragraph. Split its outermost block around a new paragraph instead.
-      const following = topElement.cloneNode(false) as HTMLElement;
-      following.append(tail);
-      if (/^(UL|OL)$/.test(topElement.tagName)) {
-        const first = following.firstElementChild;
-        if (first?.tagName === 'LI' && !first.textContent && !first.querySelector('input, img, hr, br')) {
-          first.remove();
-          listIndex++;
-        }
-        if (listNumbers && listNumbers[listIndex] !== undefined) (following as HTMLOListElement).start = listNumbers[listIndex];
-      }
-      const paragraph = doc.createElement('p');
-      paragraph.dataset.meldriftSoftBreak = 'block';
-      paragraph.append(doc.createElement('br'));
-      topElement.after(paragraph);
-      if (following.textContent || following.querySelector('br, input, img, hr')) paragraph.after(following);
-      placeCaret(paragraph, 0);
-    }
+    const following = topElement.cloneNode(false) as HTMLElement;
+    following.append(tailRange.extractContents());
+    const paragraph = doc.createElement('p');
+    paragraph.dataset.meldriftSoftBreak = 'block';
+    paragraph.append(doc.createElement('br'));
+    topElement.after(paragraph);
+    if (following.textContent || following.querySelector('br, input, img, hr')) paragraph.after(following);
+    placeCaret(paragraph, 0);
     notify();
     return true;
   }
@@ -1835,7 +1832,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       else remember();
     } else if (input.inputType === 'insertLineBreak' && !composing && !input.isComposing && event.cancelable && (insertQuoteOrCodeLine() || insertUnformattedBreak())) {
       event.preventDefault();
-    } else if (input.inputType === 'deleteContentBackward' && !composing && !input.isComposing && event.cancelable && (removeSoftLineAtCaret() || exitEmptyFormatting())) {
+    } else if (input.inputType === 'deleteContentBackward' && !composing && !input.isComposing && event.cancelable && (removeSoftLineAtCaret() || exitEmptyFormatting() || joinListItemBackward())) {
       event.preventDefault();
     } else if (!composing && !input.isComposing) {
       const selection = selectionRange(true);
@@ -2058,7 +2055,8 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
     return false;
   }
 
-  function exitEmptyContainer(item: HTMLElement, container: HTMLElement): void {
+  /** Move a list item or a quote's paragraph out of its container as a paragraph; an item's nested lists follow it. */
+  function exitContainer(item: HTMLElement, container: HTMLElement): void {
     const rest = container.cloneNode(false) as HTMLElement;
     // Preserve numbering when an ordered list is split around an empty item.
     if (container.tagName === 'OL') {
@@ -2076,13 +2074,61 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       (rest as HTMLOListElement).start = nextNumber;
     }
     while (item.nextSibling) rest.append(item.nextSibling);
+    const nested = Array.from(item.children).filter(child => /^(UL|OL)$/.test(child.tagName));
+    nested.forEach(child => child.remove());
     const paragraph = doc.createElement('p');
-    paragraph.append(doc.createElement('br'));
-    container.after(paragraph);
-    if (rest.children.length) paragraph.after(rest);
+    if (emptyFormatting(item, true)) {
+      paragraph.append(doc.createElement('br'));
+    } else {
+      paragraph.append(...Array.from(item.childNodes));
+    }
+    container.after(paragraph, ...nested);
+    if (rest.children.length) (nested[nested.length - 1] || paragraph).after(rest);
     item.remove();
     if (!container.children.length) container.remove();
     placeCaret(paragraph, 0);
+  }
+
+  /** Move a list item's text to a new line at the end of another item's text; return the lists nested in the item. */
+  function moveItemLine(item: HTMLElement, target: HTMLElement): Element[] {
+    const nested = Array.from(item.children).filter(child => /^(UL|OL)$/.test(child.tagName));
+    nested.forEach(child => child.remove());
+    insertSoftLine(target, nestedList(target), emptyFormatting(item) ? [] : Array.from(item.childNodes));
+    item.remove();
+    return nested;
+  }
+
+  /**
+   * Backspace at the start of a list item works as in Typora. An empty item
+   * before it is removed. Otherwise the item's text goes to a new line at the
+   * end of the item before it, or of its parent item, without a marker; the
+   * first item of a top-level list becomes a paragraph.
+   */
+  function joinListItemBackward(): boolean {
+    const range = selectionRange();
+    const item = range && editableBlock(range);
+    const list = item?.parentElement;
+    if (!item || item.tagName !== 'LI' || !list || !/^(UL|OL)$/.test(list.tagName) ||
+        item.querySelector(':scope > input[type="checkbox"]') || !deletionJoinsBlocks(true)) {
+      return false;
+    }
+    remember();
+    const previous = item.previousElementSibling as HTMLElement | null;
+    const parent = list.parentElement;
+    if (previous && emptyFormatting(previous)) {
+      previous.remove();
+    } else if (previous) {
+      previous.append(...moveItemLine(item, previous));
+    } else if (parent?.tagName === 'LI') {
+      list.before(...moveItemLine(item, parent));
+      if (!list.children.length) {
+        list.remove();
+      }
+    } else {
+      exitContainer(item, list);
+    }
+    notify();
+    return true;
   }
 
   function exitEmptyFormatting(): boolean {
@@ -2116,11 +2162,13 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       const paragraph = doc.createElement('p'); paragraph.append(doc.createElement('br'));
       block.replaceWith(paragraph); placeCaret(paragraph, 0); notify(); return true;
     }
-    if (block.tagName === 'LI' && emptyFormatting(block, true) && /^(UL|OL)$/.test(block.parentElement?.tagName || '')) {
-      remember(); exitEmptyContainer(block, block.parentElement!); notify(); return true;
+    // Other list items are handled by joinListItemBackward.
+    if (block.tagName === 'LI' && block.querySelector(':scope > input[type="checkbox"]') && emptyFormatting(block, true) &&
+        /^(UL|OL)$/.test(block.parentElement?.tagName || '')) {
+      remember(); exitContainer(block, block.parentElement!); notify(); return true;
     }
     if (/^(P|DIV)$/.test(block.tagName) && emptyFormatting(block) && block.parentElement?.tagName === 'BLOCKQUOTE') {
-      remember(); exitEmptyContainer(block, block.parentElement); notify(); return true;
+      remember(); exitContainer(block, block.parentElement); notify(); return true;
     }
     return false;
   }
@@ -2441,7 +2489,7 @@ export function createEditor(element: HTMLElement, options: EditorOptions = {}):
       event.preventDefault();
       return;
     }
-    if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (removeSoftLineAtCaret() || exitEmptyFormatting())) {
+    if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (removeSoftLineAtCaret() || exitEmptyFormatting() || joinListItemBackward())) {
       event.preventDefault(); return;
     }
     // Nothing is before the start of the first paragraph; browsers would delete the paragraph itself.

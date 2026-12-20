@@ -63,21 +63,42 @@ test('Shift+Enter exits all nested inline formatting and preserves both halves',
   assert.equal([...element.querySelectorAll('em')].map(item => item.textContent).join(''), 'abcd');
 });
 
-for (const [name, html, selector] of [
-  ['heading', '<h1>abcd</h1><p>뒤</p>', 'h1'],
-  ['list', '<ul><li>abcd</li><li>다음</li></ul><p>뒤</p>', 'li'],
-]) {
-  test(`Shift+Enter exits ${name} and preserves text after the caret`, () => {
-    const { window, element } = setup(html);
-    select(window, element.querySelector(selector).firstChild, 2);
-    assert.ok(shiftEnter(window, element).defaultPrevented);
-    const inserted = insertAtCaret(window, 'X');
-    assert.equal(inserted.parentElement.closest(styleSelector), null);
-    assert.ok(element.textContent.replace(/\n/g, '').startsWith('abXcd'));
-    assert.ok(element.textContent.includes('뒤'));
-    if (name === 'list') assert.ok(element.textContent.includes('다음'));
-  });
-}
+test('Shift+Enter exits heading and preserves text after the caret', () => {
+  const { window, element } = setup('<h1>abcd</h1><p>뒤</p>');
+  select(window, element.querySelector('h1').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest(styleSelector), null);
+  assert.ok(element.textContent.replace(/\n/g, '').startsWith('abXcd'));
+  assert.ok(element.textContent.includes('뒤'));
+});
+
+test('Shift+Enter in a list item starts a line of the same item', () => {
+  const { window, element, editor } = setup('<ol start="3"><li>첫째</li><li>abcd</li><li>셋째</li></ol>');
+  select(window, element.querySelectorAll('li')[1].firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  const inserted = insertAtCaret(window, 'X');
+  assert.equal(inserted.parentElement.closest('li'), element.querySelectorAll('li')[1]);
+  assert.equal(element.querySelectorAll('ol').length, 1);
+  assert.equal(element.querySelectorAll('li').length, 3);
+  assert.equal(editor.getHTML(), '<ol start="3"><li>첫째</li><li>ab<br>Xcd</li><li>셋째</li></ol>');
+});
+
+test('Shift+Enter in an empty list item does not add another item', () => {
+  const { window, element, editor } = setup('<ul><li><br></li></ul>');
+  select(window, element.querySelector('li'), 0);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  assert.equal(editor.getHTML(), '<ul><li><br><br></li></ul>');
+  assert.equal(element.querySelectorAll('li').length, 1);
+});
+
+test('Shift+Enter keeps a nested list below the new line', () => {
+  const { window, element, editor } = setup('<ul><li>ab<ul><li>안쪽</li></ul></li></ul>');
+  select(window, element.querySelector('li').firstChild, 2);
+  assert.ok(shiftEnter(window, element).defaultPrevented);
+  insertAtCaret(window, 'X');
+  assert.equal(editor.getMarkdown(), '- ab\\\n  X\n  - 안쪽\n');
+});
 
 test('Shift+Enter replaces selected text without affecting adjacent content', () => {
   const { window, element } = setup('<p>앞<strong>abcd</strong>뒤</p>');
@@ -135,32 +156,6 @@ test('Shift+Enter replaces a selection spanning paragraphs without losing the re
   assert.equal(element.textContent.replace(/\n/g, ''), 'aXf');
   assert.equal(element.querySelector('strong')?.textContent, 'a');
   assert.equal(element.querySelector('em')?.textContent, 'f');
-});
-
-for (const [attributes, expected] of [
-  ['start="3"', 4],
-  ['start="7" reversed', 6],
-]) {
-  test(`splitting an ordered list preserves numbering with ${attributes}`, () => {
-    const { window, element } = setup(`<ol ${attributes}><li>첫째</li><li>abcd</li><li>셋째</li></ol>`);
-    select(window, element.querySelectorAll('li')[1].firstChild, 2);
-    assert.ok(shiftEnter(window, element).defaultPrevented);
-    const lists = element.querySelectorAll('ol');
-    assert.equal(lists.length, 2);
-    assert.equal(lists[1].start, expected);
-    assert.equal(lists[1].querySelectorAll('li')[1].textContent, '셋째');
-  });
-}
-
-test('splitting an ordered list respects an explicit item value', () => {
-  const { window, element } = setup('<ol start="3"><li>첫째</li><li value="10">abcd</li><li>셋째</li></ol>');
-  select(window, element.querySelectorAll('li')[1].firstChild, 2);
-  assert.ok(shiftEnter(window, element).defaultPrevented);
-  const following = element.querySelectorAll('ol')[1];
-  assert.ok(following);
-  const item = following.querySelector('li');
-  assert.ok(item.value === 10 || following.start === 10);
-  assert.equal(following.querySelectorAll('li')[1].textContent, '셋째');
 });
 
 test('an external selection is not changed by Shift+Enter', () => {
