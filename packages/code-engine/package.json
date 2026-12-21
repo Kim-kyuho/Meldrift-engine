@@ -1,0 +1,79 @@
+{
+  "name": "@meldrift/code-engine",
+  "version": "0.2.0",
+  "description": "Code canvas for Meldrift: functions, state and entities of a TypeScript, JavaScript, Java, C# or Python file become cards, without a UI framework",
+  "license": "MIT",
+  "author": "Kyuho Kim",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kim-kyuho/Meldrift-engine.git",
+    "directory": "packages/code-engine"
+  },
+  "homepage": "https://github.com/Kim-kyuho/Meldrift-engine/tree/main/packages/code-engine#readme",
+  "bugs": {
+    "url": "https://github.com/Kim-kyuho/Meldrift-engine/issues"
+  },
+  "keywords": [
+    "code",
+    "canvas",
+    "typescript",
+    "java",
+    "csharp",
+    "python",
+    "tree-sitter",
+    "codemirror",
+    "vanilla",
+    "meldrift"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./style.css",
+    "./grammars/*": "./grammars/*"
+  },
+  "files": [
+    "dist",
+    "grammars",
+    "style.css",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-grammars.mjs && npm run playground:bundle",
+    "playground:bundle": "esbuild playground/app.js --bundle --splitting --format=esm --outdir=playground/dist --log-level=warning",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "playground": "npm run build && node scripts/playground-server.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/lang-java": "^6.0.3",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
+    "typescript": "^5.9.3",
+    "web-tree-sitter": "^0.27.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^30.1.3",
+    "tree-sitter-c-sharp": "^0.24.0",
+    "tree-sitter-java": "^0.23.5",
+    "tree-sitter-python": "^0.25.0"
+  }
+}
