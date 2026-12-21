@@ -31,8 +31,10 @@ async function snapshotOf(text) {
 
 function setup(options = {}) {
   const { window } = new JSDOM('<div id="canvas"></div>');
-  // jsdom does not scroll.
+  // jsdom does not scroll or capture pointers.
   window.HTMLElement.prototype.scrollTo = () => {};
+  window.HTMLElement.prototype.setPointerCapture = () => {};
+  window.HTMLElement.prototype.hasPointerCapture = () => false;
   const selections = [];
   const opened = [];
   const layouts = [];
@@ -86,6 +88,42 @@ test('Enter opens a card, and focus selects without reporting it', async () => {
   canvas.focus('helper');
   assert.equal(canvas.getSelectedKey(), 'helper');
   assert.deepEqual(selections, []);
+});
+
+test('text selection is blocked only while a card is held', async () => {
+  const { window, canvas, cardOf } = setup();
+  canvas.load(await snapshotOf(source));
+  const selectionBlocked = () => {
+    const event = new window.Event('selectstart', { bubbles: true, cancelable: true });
+    window.document.body.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const press = () => cardOf('helper').dispatchEvent(new window.PointerEvent('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, bubbles: true }));
+
+  assert.equal(selectionBlocked(), false);
+  press();
+  assert.equal(selectionBlocked(), true);
+  cardOf('helper').dispatchEvent(new window.PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', bubbles: true }));
+  assert.equal(selectionBlocked(), false);
+
+  press();
+  canvas.destroy();
+  assert.equal(selectionBlocked(), false);
+});
+
+test('text selection is blocked while the board is pressed, even when released outside the canvas', async () => {
+  const { window, canvas } = setup();
+  canvas.load(await snapshotOf(source));
+  const selectionBlocked = () => {
+    const event = new window.Event('selectstart', { bubbles: true, cancelable: true });
+    window.document.body.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  window.document.querySelector('.meldrift-code-board').dispatchEvent(new window.PointerEvent('pointerdown', { pointerId: 2, pointerType: 'mouse', button: 0, bubbles: true }));
+  assert.equal(selectionBlocked(), true);
+  window.document.body.dispatchEvent(new window.PointerEvent('pointerup', { pointerId: 2, pointerType: 'mouse', bubbles: true }));
+  assert.equal(selectionBlocked(), false);
 });
 
 test('saved positions are kept, and a renamed function keeps its place', async () => {

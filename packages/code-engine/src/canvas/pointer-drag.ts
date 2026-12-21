@@ -1,5 +1,5 @@
 import type { CardPosition } from "../model/canvas-layout.js";
-import { isElement } from "./dom.js";
+import { blockTextSelection, isElement } from "./dom.js";
 
 export type PointerDragHandlers = {
     getZoom: () => number;
@@ -21,6 +21,7 @@ export function attachPointerDrag(
     let startY = 0;
     let zoom = 1;
     let dragged = false;
+    let releaseTextSelection: (() => void) | null = null;
 
     const deltaOf = (event: PointerEvent): CardPosition => ({
         x: (event.clientX - startX) / zoom,
@@ -40,6 +41,7 @@ export function attachPointerDrag(
         startY = event.clientY;
         zoom = handlers.getZoom();
         dragged = false;
+        releaseTextSelection = blockTextSelection(handle.ownerDocument, event.pointerId);
         handle.setPointerCapture(event.pointerId);
         handlers.onStart?.();
     };
@@ -74,6 +76,8 @@ export function attachPointerDrag(
     handle.addEventListener("pointercancel", finish);
 
     return () => {
+        releaseTextSelection?.();
+        releaseTextSelection = null;
         handle.removeEventListener("pointerdown", handlePointerDown);
         handle.removeEventListener("pointermove", handlePointerMove);
         handle.removeEventListener("pointerup", finish);

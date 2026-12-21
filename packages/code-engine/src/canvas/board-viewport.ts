@@ -1,4 +1,4 @@
-import { isElement } from "./dom.js";
+import { blockTextSelection, isElement } from "./dom.js";
 import { getWheelDelta } from "./wheel-delta.js";
 
 export const minBoardZoom = 0.25;
@@ -95,6 +95,7 @@ function attachBoardPan(scroller: HTMLElement): () => void {
     const view = scroller.ownerDocument.defaultView ?? window;
     let panState: BoardPanState | null = null;
     let clearTimer: number | null = null;
+    let releaseTextSelection: (() => void) | null = null;
 
     const clearPanMode = () => {
         if (clearTimer !== null) {
@@ -122,6 +123,9 @@ function attachBoardPan(scroller: HTMLElement): () => void {
             scrollTop: scroller.scrollTop,
             isDragging: false,
         };
+        // 끌기로 판정되는 거리 전에도 WebKit이 텍스트 선택을 시작하므로 누르자마자 막는다.
+        releaseTextSelection?.();
+        releaseTextSelection = blockTextSelection(scroller.ownerDocument, event.pointerId);
     };
 
     const handlePointerMove = (event: PointerEvent) => {
@@ -190,6 +194,8 @@ function attachBoardPan(scroller: HTMLElement): () => void {
 
     return () => {
         clearPanMode();
+        releaseTextSelection?.();
+        releaseTextSelection = null;
         scroller.removeEventListener("pointerdown", handlePointerDown);
         scroller.removeEventListener("pointermove", handlePointerMove);
         scroller.removeEventListener("pointerup", handlePointerEnd);
